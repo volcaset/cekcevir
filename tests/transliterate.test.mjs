@@ -58,3 +58,20 @@ test('Harekeli "vel-" ön eki', () => {
 test('Sadece tenvinli kelime sözlükten okunur', () => {
   assert.equal(arabicToTurkish('مرحباً'), 'Merhaben');
 });
+
+import { egyptianToMsa, splitSentences, cleanOutput, buildTurkishFixer, fixTurkish } from '../www/js/engine/prep.js';
+test('Mısır ağzı fasihe yaklaşır, fasih metne dokunulmaz', () => {
+  assert.equal(egyptianToMsa('عامل إيه؟'), 'كيف حالك؟');
+  assert.equal(egyptianToMsa('عايز أروح المطار'), 'أريد أن أذهب إلى المطار');
+  assert.equal(egyptianToMsa('أين أقرب صيدلية؟'), 'أين أقرب صيدلية؟');
+});
+test('Cümlelere bölme ve çıktı temizliği', () => {
+  assert.deepEqual(splitSentences('Merhaba. Nasılsın? Dr. Ali geldi.'), ['Merhaba.', 'Nasılsın?', 'Dr. Ali geldi.']);
+  assert.equal(cleanOutput('- Çok yorgunum. - Hey.', 'أنا تعبان أوي'), 'Çok yorgunum.');
+  assert.equal(cleanOutput('- Ne kadar', 'بكام؟'), 'Ne kadar?');
+});
+test('Türkçe karaktersiz yazım düzelir', () => {
+  const f = buildTurkishFixer(['Nasılsın?', 'Teşekkür ederim.', 'Çok güzel.', 'Çok iyi.']);
+  assert.equal(fixTurkish('nasilsin cok guzel', f), 'nasılsın çok güzel');
+  assert.equal(fixTurkish('Tesekkur ederim', f), 'Teşekkür ederim');
+});

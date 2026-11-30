@@ -6,6 +6,7 @@
 import { LANGUAGES } from '../data/languages.js';
 import { createPack } from './pack.js';
 import { LITE_TRANSLATION } from './lite-models.js';
+import { egyptianToMsa, cleanOutput } from './prep.js';
 export { storageInfo } from './pack.js';
 
 const ua = navigator.userAgent || '';
@@ -75,8 +76,11 @@ export function createAiEngine(nllbCodeOf) {
       }
       if (ai.status !== 'ready') await ai.install();
       if (ai.status !== 'ready') return null;
-      const res = await ai.run({ text, steps });
-      return res.text ? { text: res.text, engine: 'ai' } : null;
+      // Model fasih Arapçayla eğitildi: Mısır ağzını önce fasihe yaklaştır
+      const input = from === 'ar' ? egyptianToMsa(text) : text;
+      const res = await ai.run({ text: input, steps });
+      const out = cleanOutput(res.text, text);
+      return out ? { text: out, engine: 'ai' } : null;
     },
   };
 }

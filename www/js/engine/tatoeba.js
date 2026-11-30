@@ -1,7 +1,9 @@
 // Tatoeba cümle seti motoru: insanların çevirdiği ~26 bin Türkçe–Arapça cümle.
 // Cümle birebir eşleşirse yapay zekadan önce bu kullanılır (daha doğal sonuç).
 // Veri: Tatoeba (https://tatoeba.org), CC BY 2.0 FR.
-import { normalize } from './translator.js';
+import { normalize, setTurkishFixerProvider } from './translator.js';
+import { buildTurkishFixer } from './prep.js';
+import { PHRASES } from '../data/phrases.js';
 
 let maps = null;
 let loading = null;
@@ -20,7 +22,7 @@ function load() {
           if (!trAr.has(kt)) trAr.set(kt, ar);
           if (!arTr.has(ka)) arTr.set(ka, tr);
         }
-        maps = { tr: trAr, ar: arTr };
+        maps = { tr: trAr, ar: arTr, trSentences: d.pairs.map((p) => p[0]) };
         return maps;
       })
       .catch((err) => { loading = null; throw err; });
@@ -39,3 +41,13 @@ export const tatoebaEngine = {
     return hit ? { text: hit, engine: 'tatoeba' } : null;
   },
 };
+
+// "nasilsin" -> "nasılsın": cümle setindeki Türkçe yazımlardan öğrenilir
+let fixer = null;
+setTurkishFixerProvider(async () => {
+  if (!fixer) {
+    const m = await load();
+    fixer = buildTurkishFixer([...m.trSentences, ...PHRASES.map((p) => p.tr).filter(Boolean)]);
+  }
+  return fixer;
+});
