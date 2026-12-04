@@ -28,7 +28,11 @@ export const correctionsEngine = {
   label: 'Senin düzeltmen',
   ready: true,
   async translate(text, from, to) {
-    const hit = load()[keyOf(text, from, to)];
+    const all = load();
+    const key = normalize(text, from);
+    // Eski sürümde kaydedilenler başka anahtarla durabilir: kaynak cümleden karşılaştır
+    const hit = all[keyOf(text, from, to)]
+      || Object.values(all).find((c) => c.from === from && c.to === to && normalize(c.source, from) === key);
     return hit ? { text: hit.text, engine: this.id } : null;
   },
 };

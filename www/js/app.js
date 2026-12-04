@@ -15,7 +15,7 @@ registerEngine(createAiEngine((lang) => regionInfo(lang, regionOf(lang))?.nllb))
 import { readingFor } from './engine/transliterate.js';
 import { canListen, listen, stopListening, canSpeak, speak } from './speech.js';
 
-const APP_VERSION = '0.6.0';
+const APP_VERSION = '0.7.0';
 const DELIVERY_DELAY_MS = 1000; // karşı tarafa aktarım gecikmesi
 
 // ---------- Ayarlar (cihazda saklanır) ----------

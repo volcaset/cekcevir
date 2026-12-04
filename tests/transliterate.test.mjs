@@ -85,3 +85,12 @@ test('Soru ve emir ayrımı: "Arabadan in" / "Arabadan inmem gerekiyor mu?"', as
   const { translate } = await import('../www/js/engine/translator.js');
   assert.equal((await translate('اِنْزِلْ مِنْ الْعَرَبِيَّة', 'ar', 'tr')).text, 'Arabadan in');
 });
+
+test('Yazım farklılıkları aynı cümleyi bulur, ek farkı bulmaz', async () => {
+  const { normalize, closeEnough } = await import('../www/js/engine/translator.js');
+  assert.equal(normalize('Merhabaaa!', 'tr'), normalize('merhaba', 'tr'));
+  assert.equal(normalize('Teşekkür ederim', 'tr'), normalize('tesekkur ederim', 'tr'));
+  assert.equal(normalize('مدرسة', 'ar'), normalize('مدرسه', 'ar'));
+  assert.ok(closeEnough(normalize('havalimanina nasil gidebilrim', 'tr'), normalize('Havalimanına nasıl gidebilirim', 'tr')));
+  assert.ok(!closeEnough(normalize('dün akşam eve geldin', 'tr'), normalize('dün akşam eve geldim', 'tr')));
+});
