@@ -1,7 +1,8 @@
 // ÇekÇevir ana uygulama
 import { LANGUAGES, DEFAULT_PAIR } from './data/languages.js';
 import { REGIONS, detectRegion, regionInfo } from './data/regions.js';
-import { translate, examplePhrases, registerEngine } from './engine/translator.js';
+import { translate, examplePhrases, registerEngine, normalize } from './engine/translator.js';
+import { CATEGORIES, EMERGENCY } from './data/phrases.js';
 import { correctionsEngine, saveCorrection } from './engine/corrections.js';
 import { tatoebaEngine } from './engine/tatoeba.js';
 import { ai, asr, createAiEngine, transcribe, storageInfo, PROFILE, IS_MOBILE, setProfile } from './engine/ai.js';
@@ -14,7 +15,7 @@ registerEngine(createAiEngine((lang) => regionInfo(lang, regionOf(lang))?.nllb))
 import { readingFor } from './engine/transliterate.js';
 import { canListen, listen, stopListening, canSpeak, speak } from './speech.js';
 
-const APP_VERSION = '0.5.0';
+const APP_VERSION = '0.6.0';
 const DELIVERY_DELAY_MS = 1000; // karşı tarafa aktarım gecikmesi
 
 // ---------- Ayarlar (cihazda saklanır) ----------
@@ -508,20 +509,64 @@ function listenOnline(side) {
 
 // ---------- Örnek cümleler ----------
 const sheet = $('#phrase-sheet');
+let phraseCat = 'all';
 function openPhrases(side) {
   const lang = state.langs[side];
+  const ar = lang === 'ar';
+  const region = regionOf(lang);
+  const all = examplePhrases(lang, region);
   const list = $('.sheet-list', sheet);
-  list.innerHTML = '';
-  list.dir = LANGUAGES[lang].dir;
-  for (const p of examplePhrases(lang, regionOf(lang))) {
-    const b = el('button', 'phrase', p);
-    b.type = 'button'; b.lang = lang;
-    b.addEventListener('click', () => { sheet.close(); handleUtterance(side, p); });
-    list.append(b);
+  const cats = $('.phrase-cats', sheet);
+  const search = $('.phrase-search', sheet);
+  sheet.dir = LANGUAGES[lang].dir;
+  search.value = '';
+  search.placeholder = ar ? 'ابحث…' : 'Cümle ara…';
+  const fold = (t) => normalize(t, lang);
+
+  function render() {
+    const q = fold(search.value);
+    list.innerHTML = '';
+    list.dir = LANGUAGES[lang].dir;
+    const shown = CATEGORIES.filter((c) => q || phraseCat === 'all' || c.id === phraseCat);
+    for (const c of shown) {
+      const items = all.filter((p) => p.cat === c.id && (!q || fold(p.text).includes(q) || fold(p.tr).includes(q)));
+      if (!items.length) continue;
+      if (shown.length > 1) list.append(el('h3', 'phrase-group', `${c.icon} ${ar ? c.ar : c.tr}`));
+      if (c.id === 'acil' && EMERGENCY[regionOf('ar')]) {
+        const box = el('div', 'phrase-sos');
+        for (const [nameTr, nameAr, num] of EMERGENCY[regionOf('ar')]) {
+          const a = el('a', 'sos-num', `📞 ${ar ? nameAr : nameTr} ${num}`);
+          a.href = 'tel:' + num;
+          box.append(a);
+        }
+        list.append(box);
+      }
+      const wrap = el('div', 'phrase-wrap');
+      for (const p of items) {
+        const b = el('button', 'phrase', p.text);
+        b.type = 'button'; b.lang = lang;
+        b.addEventListener('click', () => { sheet.close(); handleUtterance(side, p.text); });
+        wrap.append(b);
+      }
+      list.append(wrap);
+    }
+    if (!list.children.length) list.append(el('p', 'phrase-empty', ar ? 'لا توجد نتائج. اكتب الجملة واضغط إرسال.' : 'Bulunamadı. Cümleyi yazıp gönder, yapay zeka çevirsin.'));
+    for (const b of cats.children) b.setAttribute('aria-selected', String(b.dataset.cat === phraseCat));
   }
-  $('.sheet-title', sheet).textContent = lang === 'ar' ? 'جمل جاهزة' : 'Örnek cümleler';
+
+  cats.innerHTML = '';
+  for (const c of [{ id: 'all', icon: '📚', tr: 'Tümü', ar: 'الكل' }, ...CATEGORIES]) {
+    const b = el('button', 'cat-chip', `${c.icon} ${ar ? c.ar : c.tr}`);
+    b.type = 'button'; b.dataset.cat = c.id; b.setAttribute('role', 'tab');
+    b.addEventListener('click', () => { phraseCat = c.id; search.value = ''; render(); list.scrollTop = 0; });
+    cats.append(b);
+  }
+  search.oninput = render;
+  render();
+  $('.sheet-title', sheet).textContent = ar ? 'جمل جاهزة' : 'Hazır cümleler';
   sheet.classList.toggle('flipped', side === 'b' && state.faceToFace && !isWide());
   sheet.showModal();
+  cats.querySelector('[aria-selected="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
 $('.sheet-close', sheet).addEventListener('click', () => sheet.close());
 sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); });

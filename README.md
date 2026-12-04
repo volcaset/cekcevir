@@ -17,7 +17,8 @@ Tarayıcıdan açılır, "Ana ekrana ekle" ile telefona uygulama gibi kurulur.
 3. **v0.3 – Offline mikrofon:** Ses Paketi (OpenAI Whisper small, ≈250 MB, MIT) ile konuşma internetsiz yazıya dökülür; konuşma bitince kayıt kendiliğinden durur.
 4. **v0.4 – Telefon paketleri:** Telefon tarayıcıları bir sekmeye sınırlı bellek verdiği için büyük model iPhone'da sekmeyi çökertiyordu. Telefonda artık küçük paketler kullanılır: Türkçe↔Arapça OPUS-MT çeviri (2×118 MB, `www/models/`, `.github/workflows/convert-models.yml` ile üretilir) ve Whisper base ses (≈80 MB). Bilgisayar tam paketlerle devam eder; paket ekranından değiştirilebilir. Model açılırken sayfa çökerse bir sonraki açılışta otomatik yüklenmez, hangi adımda kaldığı gösterilir.
 5. **v0.5 – Daha güçlü çeviri:** Mısır ağzı yapay zekaya gitmeden fasih Arapçaya yaklaştırılır ("إنت منين؟" artık "Nerelisin?"), Türkçe karaktersiz yazım düzeltilir ("nasilsin" → "nasılsın"), uzun metin cümle cümle çevrilir, modelin altyazı çizgileri temizlenir, hazır cümle sözlüğü 92 yolcu cümlesine çıktı (Mısır ağzı karşılıklarıyla). Hepsi `www/js/engine/prep.js` içinde.
-6. **Supabase ve geliştirmeler:** geçmiş, yeni diller, App Store / Google Play (Capacitor).
+6. **v0.6 – Konulu hazır cümleler:** 198 cümle, 15 konu (trafik ve araç, polisin diyebilecekleri, market, ev ve kira, para ve telefon, resmi işler, sağlık, acil durum, cami…), arama kutusu ve Mısır acil numaraları (tıklayınca arar).
+7. **Supabase ve geliştirmeler:** geçmiş, yeni diller, App Store / Google Play (Capacitor).
 
 ## Klasör yapısı
 ```

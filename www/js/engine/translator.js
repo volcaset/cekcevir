@@ -29,8 +29,16 @@ const phrasebook = {
     const key = normalize(text, from);
     if (!key) return null;
     const keysOf = (p) => [from, ...Object.keys(p).filter((k) => k.startsWith(from + '_'))];
+    // Aynı sözler hem soru hem cümle olabilir ("Bagajı aç" / "Bagajı açayım mı?"): soru işareti uyanı seç
+    const isQ = (t) => /[?؟]\s*$/.test(t || '');
+    let hit = null;
     let srcKey = null;
-    const hit = PHRASES.find((p) => (srcKey = keysOf(p).find((k) => normalize(p[k], from) === key)));
+    for (const p of PHRASES) {
+      const k = keysOf(p).find((kk) => normalize(p[kk], from) === key);
+      if (!k) continue;
+      if (!hit) { hit = p; srcKey = k; }
+      if (isQ(p[k]) === isQ(text)) { hit = p; srcKey = k; break; }
+    }
     if (!hit) return null;
     const region = opts.regions?.[to];
     const out = (region && hit[`${to}_${region}`]) || hit[to];
@@ -94,6 +102,7 @@ export async function translate(text, from, to, opts = {}) {
   return { text: parts.join(' '), engine, source: sources.join(' ') };
 }
 
+// Cümle ekranı için: [{ cat, text, tr }] (lehçe varsa onu gösterir)
 export function examplePhrases(lang, region) {
-  return PHRASES.map((p) => (region && p[`${lang}_${region}`]) || p[lang]).filter(Boolean);
+  return PHRASES.map((p) => ({ cat: p.cat, tr: p.tr, text: (region && p[`${lang}_${region}`]) || p[lang] })).filter((p) => p.text);
 }

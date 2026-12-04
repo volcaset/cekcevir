@@ -75,3 +75,13 @@ test('Türkçe karaktersiz yazım düzelir', () => {
   assert.equal(fixTurkish('nasilsin cok guzel', f), 'nasılsın çok güzel');
   assert.equal(fixTurkish('Tesekkur ederim', f), 'Teşekkür ederim');
 });
+
+import { PHRASES, CATEGORIES } from '../www/js/data/phrases.js';
+test('Her hazır cümlenin konusu var', () => {
+  assert.ok(PHRASES.length > 190);
+  assert.ok(PHRASES.every((p) => CATEGORIES.some((c) => c.id === p.cat) && p.tr && p.ar));
+});
+test('Soru ve emir ayrımı: "Arabadan in" / "Arabadan inmem gerekiyor mu?"', async () => {
+  const { translate } = await import('../www/js/engine/translator.js');
+  assert.equal((await translate('اِنْزِلْ مِنْ الْعَرَبِيَّة', 'ar', 'tr')).text, 'Arabadan in');
+});
