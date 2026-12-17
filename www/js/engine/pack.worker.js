@@ -39,6 +39,21 @@ async function getLib() {
   return lib;
 }
 
+// Whisper'ın sessizlikte uydurduğu, video altyazılarından ezberlediği sözler
+const HALLUCINATIONS = [
+  /اشتركوا? في القنا[ةه]/g, /لا تنسوا? الاشتراك[^.؟!]*/g, /ترجمة [^.؟!]{0,30}/g, /شكرا للمشاهدة/g, /موسيقى/g,
+  /alt ?yazı(?:\s*:?\s*m\.?\s*k\.?)?/gi, /(^|\s)M\.\s?K\.(?=\s|$)/g, /abone ol(mayı unutmayın)?[^.?!]*/gi, /izlediğiniz için teşekkür(ler| ederim)/gi,
+  /\[(müzik|music|موسيقى)\]/gi, /\((müzik|music)\)/gi,
+];
+function cleanTranscript(t) {
+  let s = ` ${t} `;
+  for (const r of HALLUCINATIONS) s = s.replace(r, ' ');
+  // Takılıp aynı sözü tekrarlama: "نحن نحن نحن" -> "نحن"
+  s = s.replace(/(\S+(?:\s+\S+){0,3}?)(?:\s+\1){2,}/gu, '$1');
+  s = s.replace(/\s+/g, ' ').trim();
+  return /^[\s.,!?؟،-]*$/.test(s) ? '' : s;
+}
+
 // Bir pakette birden çok model olabilir (ör. telefon çevirisi: iki küçük model)
 const pipes = new Map();
 let task = null;
@@ -91,8 +106,10 @@ self.onmessage = async ({ data }) => {
         self.postMessage({ id, type: 'result', text });
       } else if (data.cfg.task === 'automatic-speech-recognition') {
         const m = await loadModel(data.cfg.models[0], data.cfg);
-        const out = await m(data.audio, { language: data.language, task: 'transcribe', chunk_length_s: 30, stride_length_s: 5 });
-        self.postMessage({ id, type: 'result', text: (out?.text || '').trim() });
+        const opts = { language: data.language, task: 'transcribe', no_repeat_ngram_size: 4 };
+        if (data.audio.length > 16000 * 30) Object.assign(opts, { chunk_length_s: 30, stride_length_s: 5 });
+        const out = await m(data.audio, opts);
+        self.postMessage({ id, type: 'result', text: cleanTranscript(out?.text || '') });
       }
     }
   } catch (err) {

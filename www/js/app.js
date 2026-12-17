@@ -5,7 +5,7 @@ import { translate, examplePhrases, registerEngine, normalize } from './engine/t
 import { CATEGORIES, EMERGENCY } from './data/phrases.js';
 import { correctionsEngine, saveCorrection } from './engine/corrections.js';
 import { tatoebaEngine } from './engine/tatoeba.js';
-import { ai, asr, createAiEngine, transcribe, storageInfo, PROFILE, IS_MOBILE, setProfile } from './engine/ai.js';
+import { ai, asr, createAiEngine, transcribe, storageInfo, setProfile, AUTO_LITE, IS_LITE } from './engine/ai.js';
 import { canRecord, startRecording } from './recorder.js';
 
 registerEngine(correctionsEngine, { priority: true });
@@ -15,7 +15,7 @@ registerEngine(createAiEngine((lang) => regionInfo(lang, regionOf(lang))?.nllb))
 import { readingFor } from './engine/transliterate.js';
 import { canListen, listen, stopListening, canSpeak, speak } from './speech.js';
 
-const APP_VERSION = '0.7.0';
+const APP_VERSION = '0.8.0';
 const DELIVERY_DELAY_MS = 1000; // karşı tarafa aktarım gecikmesi
 
 // ---------- Ayarlar (cihazda saklanır) ----------
@@ -367,17 +367,17 @@ function renderAi() {
   btn.title = ai.status === 'ready' ? 'İnternetsiz paketler: hazır' : 'İnternetsiz paketleri indir';
 }
 function renderProfile() {
-  const lite = PROFILE === 'lite';
+  const lite = IS_LITE();
   $('.ai-profile-text', aiSheet).textContent = lite
-    ? '📱 Telefon paketleri kullanılıyor: küçük, hızlı açılır, telefonun belleğine sığar.'
-    : '💻 Tam paketler kullanılıyor: en iyi çeviri, ama çok bellek ister (bilgisayar için).';
-  $('.ai-profile-switch', aiSheet).textContent = lite ? 'Tam paketlere geç' : 'Telefon paketlerine geç';
-  $('.ai-legal', aiSheet).textContent = (lite ? (ai.legal || '') : 'NLLB-200 © Meta, CC BY-NC 4.0 (ticari olmayan kullanım).')
+    ? (AUTO_LITE ? '📱 Bu cihazın belleği tam pakete yetmedi, o paket için hafif sürüme geçildi.' : '📱 Hafif paketler kullanılıyor: küçük ve hızlı, ama çeviri ve ses tanıma daha zayıf.')
+    : '💻 Tam paketler kullanılıyor: en iyi çeviri ve ses tanıma.';
+  $('.ai-profile-switch', aiSheet).textContent = lite ? 'Tam paketlere geç' : 'Hafif paketlere geç';
+  $('.ai-legal', aiSheet).textContent = (ai.legal || '')
     + ' Whisper © OpenAI, MIT. Cümle seti: Tatoeba, CC BY 2.0 FR.';
 }
 $('.ai-profile-switch', aiSheet).addEventListener('click', () => {
-  const next = PROFILE === 'lite' ? 'full' : 'lite';
-  if (next === 'full' && IS_MOBILE && !confirm('Tam paketler telefonda belleğe sığmayabilir ve sayfa kapanabilir. Yine de geçilsin mi?')) return;
+  const next = IS_LITE() ? 'full' : 'lite';
+  
   setProfile(next);
   location.reload();
 });
@@ -678,5 +678,6 @@ buildPane('b');
 applyFaceToFace();
 updateNet();
 renderAi();
-ai.warmUp();
-asr.warmUp();
+if (AUTO_LITE) setTimeout(() => toast('Bu cihazın belleği tam pakete yetmedi; o paket için hafif sürüme geçildi.'), 800);
+// Paketleri aynı anda değil sırayla aç: telefonda bellek tepe noktası düşük kalsın
+ai.warmUp().finally(() => asr.warmUp());

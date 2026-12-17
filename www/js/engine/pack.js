@@ -181,7 +181,7 @@ export function createPack(cfg) {
       setStatus('none');
       return;
     }
-    install();
+    return install();
   }
 
   async function uninstall() {
