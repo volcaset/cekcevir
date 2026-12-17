@@ -1,0 +1,32 @@
+name: bench
+on:
+  push:
+    branches: [bench]
+jobs:
+  b:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Arapça ses modelleri ara
+        run: |
+          for q in whisper%20arabic whisper%20egyptian whisper-ar whisper%20egy whisper%20turkish; do curl -fsSL "https://huggingface.co/api/models?search=$q&limit=50&sort=downloads" | jq -r '.[]|"\(.downloads) \(.id) \(.tags|map(select(.=="onnx" or .=="transformers.js"))|join(","))"'; done | sort -u -nr | head -70
+          for m in onnx-community/whisper-large-v3-turbo onnx-community/whisper-medium-ONNX onnx-community/whisper-small onnx-community/whisper-base; do echo "== $m"; curl -fsSL "https://huggingface.co/api/models/$m/tree/main/onnx" | jq -c '[.[]|select(.path|test("encoder_model_(q4|quantized|int8)\\.|decoder_model_merged_(q4|quantized|int8)\\."))|{p:.path,mb:((.size/1e6)|floor)}]'; done
+      - name: FLEURS indir
+        run: |
+          for l in ar_eg tr_tr; do mkdir -p /tmp/fl/$l && cd /tmp/fl/$l
+            curl -fsSL -o test.tsv https://huggingface.co/datasets/google/fleurs/resolve/main/data/$l/test.tsv
+            curl -fsSL https://huggingface.co/datasets/google/fleurs/resolve/main/data/$l/audio/test.tar.gz | tar xz
+            ls | head; wc -l test.tsv; head -c 300 test.tsv; echo; done
+      - name: Kurulum
+        run: |
+          mkdir -p /tmp/n && cp scripts/bench/*.mjs /tmp/n/ && cd /tmp/n && npm init -y >/dev/null && npm i -s @huggingface/transformers@4.3.2
+          for n in opus-mt-tr-ar opus-mt-ar-tr; do d=/tmp/lite/cc/$n; mkdir -p $d/onnx; cp $GITHUB_WORKSPACE/www/models/$n/*.json $d/; for f in encoder_model_quantized decoder_model_merged_quantized; do cat $GITHUB_WORKSPACE/www/models/$n/onnx/$f.onnx.0* > $d/onnx/$f.onnx; done; done
+      - name: Ses Arapça (Mısır)
+        run: cd /tmp/n && node asr.mjs ar /tmp/fl/ar_eg 40 onnx-community/whisper-base onnx-community/whisper-small onnx-community/whisper-large-v3-turbo@q4 2>&1 | grep -v -i warn
+      - name: Ses Türkçe
+        run: cd /tmp/n && node asr.mjs tr /tmp/fl/tr_tr 40 onnx-community/whisper-base onnx-community/whisper-small onnx-community/whisper-large-v3-turbo@q4 2>&1 | grep -v -i warn
+      - name: Çeviri
+        run: cd /tmp/n && node mt.mjs /tmp/fl/tr_tr/test.tsv /tmp/fl/ar_eg/test.tsv 80 2>&1 | grep -v -i warn
