@@ -5,20 +5,16 @@ import fs from 'node:fs';
 env.cacheDir = '/tmp/hf';
 const [lang, dir, N, ...models] = process.argv.slice(2);
 const rows = fs.readFileSync(`${dir}/test.tsv`, 'utf8').trim().split('\n').map((l) => l.split('\t'));
-const sel = rows.filter((r) => fs.existsSync(`${dir}/test/${r[1]}`)).slice(0, +N);
+const seenS = new Set();
+const sel = rows.filter((r) => fs.existsSync(`${dir}/test/${r[1]}`) && !seenS.has(r[0]) && seenS.add(r[0])).slice(0, +N);
 console.log('kayıt', sel.length);
+// Aynı cümlenin birden çok okuması var: her cümleden bir kayıt al
+
+// ffmpeg ile 16 kHz tek kanal float32'e çevir (WAV biçimi ne olursa olsun)
+import { execFileSync } from 'node:child_process';
 function wav(p) {
-  const b = fs.readFileSync(p); let o = 12; let rate = 16000; let data = null;
-  while (o < b.length) {
-    const id = b.toString('ascii', o, o + 4); const sz = b.readUInt32LE(o + 4);
-    if (id === 'fmt ') rate = b.readUInt32LE(o + 12);
-    if (id === 'data') { data = b.subarray(o + 8, o + 8 + sz); break; }
-    o += 8 + sz + (sz & 1);
-  }
-  const n = data.length / 2; const f = new Float32Array(n);
-  for (let i = 0; i < n; i++) f[i] = data.readInt16LE(i * 2) / 32768;
-  if (rate !== 16000) throw new Error('rate ' + rate);
-  return f;
+  const buf = execFileSync('ffmpeg', ['-v', 'error', '-i', p, '-ac', '1', '-ar', '16000', '-f', 'f32le', '-'], { maxBuffer: 1 << 28 });
+  return new Float32Array(buf.buffer, buf.byteOffset, buf.length / 4).slice();
 }
 const normAr = (s) => s.replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
 const normTr = (s) => s.toLocaleLowerCase('tr').replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();

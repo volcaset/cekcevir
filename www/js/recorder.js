@@ -69,15 +69,31 @@ export async function startRecording({ onLevel, onAutoStop, silenceMs = 1300, ma
   };
 }
 
+// 48 kHz -> 16 kHz: önce alçak geçiren süzgeç (8 kHz üstünü kes), sonra örnekle.
+// Süzgeçsiz örneklemede yüksek sesler konuşmanın içine karışıp (aliasing)
+// ses tanımayı bozuyordu; iPhone mikrofonu hep 48 kHz verir.
 function resample(input, from, to) {
   const ratio = from / to;
+  const cutoff = 0.5 / ratio * 0.9; // normalize kesim frekansı
+  const half = Math.ceil(ratio * 8);
+  const taps = [];
+  let sum = 0;
+  for (let k = -half; k <= half; k++) {
+    const sinc = k === 0 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * k) / (Math.PI * k);
+    const w = 0.42 + 0.5 * Math.cos(Math.PI * k / half) + 0.08 * Math.cos(2 * Math.PI * k / half); // Blackman
+    taps.push(sinc * w); sum += sinc * w;
+  }
+  for (let k = 0; k < taps.length; k++) taps[k] /= sum;
   const out = new Float32Array(Math.floor(input.length / ratio));
+  const n = input.length;
   for (let i = 0; i < out.length; i++) {
-    const pos = i * ratio;
-    const i0 = Math.floor(pos);
-    const i1 = Math.min(i0 + 1, input.length - 1);
-    const f = pos - i0;
-    out[i] = input[i0] * (1 - f) + input[i1] * f;
+    const c = Math.round(i * ratio);
+    let acc = 0;
+    for (let k = -half; k <= half; k++) {
+      const j = c + k;
+      if (j >= 0 && j < n) acc += input[j] * taps[k + half];
+    }
+    out[i] = acc;
   }
   return out;
 }
