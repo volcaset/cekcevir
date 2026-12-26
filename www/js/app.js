@@ -1,21 +1,18 @@
 // ÇekÇevir ana uygulama
 import { LANGUAGES, DEFAULT_PAIR } from './data/languages.js';
 import { REGIONS, detectRegion, regionInfo } from './data/regions.js';
-import { translate, examplePhrases, registerEngine, normalize } from './engine/translator.js';
-import { CATEGORIES, EMERGENCY } from './data/phrases.js';
-import { correctionsEngine, saveCorrection } from './engine/corrections.js';
-import { tatoebaEngine } from './engine/tatoeba.js';
-import { ai, asr, createAiEngine, transcribe, storageInfo, setProfile, AUTO_LITE, IS_LITE } from './engine/ai.js';
+import { translate, examplePhrases, normalize, setAiEngine, isKnownSentence } from './engine/translator.js';
+import { CATEGORIES, EMERGENCY, EMERGENCY_STALE_DAYS } from './data/phrases.js';
+import { saveCorrection } from './engine/corrections.js';
+import { ai, asr, translateWithAi, transcribe, storageInfo, setProfile, removeOldModels, FORCE_LITE } from './engine/ai.js';
+import { createSttFlow, DEFAULTS as STT_LIMITS } from './engine/stt-confidence.js';
+import { buildDiagnostics } from './diagnostics.js';
 import { canRecord, startRecording } from './recorder.js';
-
-registerEngine(correctionsEngine, { priority: true });
-registerEngine(tatoebaEngine);
-// Yapay zeka motoru en sona: önce düzeltmeler ve hazır cümleler denenir
-registerEngine(createAiEngine((lang) => regionInfo(lang, regionOf(lang))?.nllb));
 import { readingFor } from './engine/transliterate.js';
 import { canListen, listen, stopListening, canSpeak, speak } from './speech.js';
 
-const APP_VERSION = '0.8.1';
+const APP_VERSION = '0.9.0';
+setAiEngine(translateWithAi);
 const DELIVERY_DELAY_MS = 1000; // karşı tarafa aktarım gecikmesi
 
 // ---------- Ayarlar (cihazda saklanır) ----------
@@ -149,7 +146,9 @@ function swapLangs() {
 }
 
 // ---------- Konuşma akışı ----------
-async function handleUtterance(side, text) {
+// weak: ses tanımanın emin olmadığı sözcükler (altı çizilir); literal: yakın eşleşme arama
+async function handleUtterance(side, text, { weak = null, literal = false } = {}) {
+  const startedAt = performance.now();
   const from = state.langs[side];
   const to = state.langs[other(side)];
   const speakerFeed = $('.feed', panes[side]);
@@ -160,7 +159,7 @@ async function handleUtterance(side, text) {
   const thinking = addBubble(speakerFeed, buildThinkingBubble(text, from));
   let res = null;
   try {
-    res = await translate(text, from, to, { regions: { [from]: regionOf(from), [to]: regionOf(to) } });
+    res = await translate(text, from, to, { literal, regions: { [from]: regionOf(from), [to]: regionOf(to) } });
   } catch (err) {
     console.warn('[ÇekÇevir] çeviri hatası', err);
   }
@@ -172,7 +171,7 @@ async function handleUtterance(side, text) {
   }
 
   // 1) Konuşanın ekranı: kendi cümlesi + çevirinin kendi alfabesindeki okunuşu
-  const said = buildSaidBubble(text, from, res.text, to, res.engine);
+  const said = buildSaidBubble(text, from, res.text, to, res.engine, { weak, side, res });
   thinking.replaceWith(said);
   speakerFeed.scrollTop = speakerFeed.scrollHeight;
 
@@ -184,7 +183,7 @@ async function handleUtterance(side, text) {
     pending.replaceWith(heard);
     said._heard = heard;
     listenerFeed.scrollTop = listenerFeed.scrollHeight;
-  }, DELIVERY_DELAY_MS);
+  }, Math.max(0, DELIVERY_DELAY_MS - (performance.now() - startedAt))); // yapay zeka zaten sürdüyse ayrıca bekletme
 }
 
 function clearHint(feed) { const h = $('.feed-hint', feed); if (h) h.remove(); }
@@ -206,9 +205,24 @@ function textLine(cls, text, langCode) {
   return p;
 }
 
-function buildSaidBubble(original, fromLang, translated, toLang, engine) {
+function buildSaidBubble(original, fromLang, translated, toLang, engine, { weak = null, side, res } = {}) {
   const b = el('div', 'bubble said');
-  b.append(textLine('b-main', original, fromLang));
+  b.append(markWeak(textLine('b-main', original, fromLang), weak));
+  const notes = LANGUAGES[fromLang].code === 'ar';
+  if (weak?.length) b.append(textLine('b-note', notes ? 'الكلمات التي تحتها خط قد تكون غير دقيقة.' : 'Altı çizili sözcükler yanlış duyulmuş olabilir.', fromLang));
+  if (res?.match === 'fuzzy' || res?.match === 'folded') {
+    // Hazır bir cümleyle eşleştirildi ama yazım aynı değil: neyin çevrildiğini göster
+    const box = el('div', 'b-understood');
+    box.append(textLine('b-note', (notes ? 'فهمتها هكذا: ' : 'Şöyle anladım: ') + res.source, fromLang));
+    const redo = el('button', 'edit-btn', notes ? 'ترجم ما كتبته' : 'Yazdığımı çevir');
+    redo.type = 'button';
+    redo.addEventListener('click', () => {
+      b._heard?.remove(); b.remove();
+      handleUtterance(side, original, { literal: true });
+    });
+    box.append(redo);
+    b.append(box);
+  }
   b._ctx = { original, fromLang, toLang };
   const reading = readingFor(translated, toLang, fromLang);
   const box = el('div', 'b-reading');
@@ -250,7 +264,7 @@ $('.edit-form', editor).addEventListener('submit', (e) => {
   const fixed = $('.edit-input', editor).value.trim();
   if (!fixed) return;
   const { original, fromLang, toLang } = editing._ctx;
-  saveCorrection(original, fromLang, toLang, fixed);
+  const saved = saveCorrection(original, fromLang, toLang, fixed, regionOf('ar'));
   const fresh = buildSaidBubble(original, fromLang, fixed, toLang, 'user');
   if (editing._heard) {
     const heard = buildHeardBubble(fixed, toLang, original, fromLang);
@@ -260,7 +274,7 @@ $('.edit-form', editor).addEventListener('submit', (e) => {
   editing.replaceWith(fresh);
   editing = null;
   editor.close();
-  toast('Düzeltme kaydedildi. Bu cümle artık hep böyle çevrilecek.');
+  toast(saved ? 'Düzeltme kaydedildi. Bu cümle artık hep böyle çevrilecek.' : 'Düzeltme bu cihaza kaydedilemedi: tarayıcı saklamaya izin vermiyor.');
 });
 
 // Karşı tarafın ekranı: çeviri kendi dilinde + konuşanın asıl cümlesinin
@@ -282,6 +296,19 @@ function buildHeardBubble(translated, toLang, original, fromLang) {
   return b;
 }
 
+// Emin olunmayan sözcüklerin altını çizer
+function markWeak(line, weak) {
+  if (!weak?.length) return line;
+  const rest = [...weak];
+  const words = line.textContent.split(/(\s+)/);
+  line.textContent = '';
+  for (const w of words) {
+    const i = rest.indexOf(w);
+    if (i >= 0) { rest.splice(i, 1); line.append(el('span', 'weak', w)); } else line.append(w);
+  }
+  return line;
+}
+
 function buildPendingBubble() {
   const b = el('div', 'bubble heard pending');
   b.append(el('span', 'dot'), el('span', 'dot'), el('span', 'dot'));
@@ -294,7 +321,7 @@ function buildThinkingBubble(text, lang) {
   b.append(textLine('b-main', text, lang));
   const line = el('div', 'b-thinking');
   line.append(el('span', 'dot'), el('span', 'dot'), el('span', 'dot'));
-  const label = ai.status === 'loading' ? (lang === 'ar' ? 'جارٍ تجهيز الذكاء الاصطناعي…' : 'Yapay zeka hazırlanıyor…') : (lang === 'ar' ? 'جارٍ الترجمة…' : 'Çevriliyor…');
+  const label = ai.usable && !ai.active.loaded ? (lang === 'ar' ? 'جارٍ تجهيز الذكاء الاصطناعي…' : 'Yapay zeka hazırlanıyor…') : (lang === 'ar' ? 'جارٍ الترجمة…' : 'Çevriliyor…');
   line.append(el('span', 'b-note', label));
   b.append(line);
   return b;
@@ -303,7 +330,7 @@ function buildThinkingBubble(text, lang) {
 function buildMissBubble(text, lang) {
   const b = el('div', 'bubble said miss');
   b.append(textLine('b-main', text, lang));
-  const needsAi = !ai.isInstalled() && ai.status !== 'ready';
+  const needsAi = !ai.usable;
   let note;
   if (needsAi) {
     note = lang === 'ar'
@@ -326,98 +353,109 @@ function buildMissBubble(text, lang) {
 const aiSheet = $('#ai-sheet');
 const mb = (bytes) => Math.round(bytes / 1e6);
 const PACKS = { ai, asr };
-const READY_TEXT = {
-  ai: (p) => `✓ Hazır. Her cümle internetsiz çevriliyor.${p.threads > 1 ? ` (${p.threads} çekirdek)` : ''}`,
-  asr: () => '✓ Hazır. Mikrofon internetsiz çalışıyor.',
-};
-function renderPack(pack) {
-  const card = $(`.pack-card[data-pack="${pack.id}"]`, aiSheet);
-  const st = $('.ai-status', card);
+const WHAT = { ai: 'Her cümle internetsiz çevriliyor.', asr: 'Mikrofon internetsiz çalışıyor.' };
+const packSizeMB = (duo) => (FORCE_LITE ? duo.packs.lite.sizeMB : duo.packs.full.sizeMB + (duo.liteFirst ? duo.packs.lite.sizeMB : 0));
+
+function packStatusText(duo) {
+  const { job } = duo;
+  if (job?.status === 'downloading') {
+    const name = job.which === 'lite' ? 'Hafif paket' : 'Tam paket';
+    const step = job.steps > 1 ? ` (${job.step}/${job.steps})` : '';
+    const ready = job.which === 'full' && duo.usable ? ' Bu sırada hafif paketle kullanabilirsin.' : '';
+    return job.total ? `${name}${step} iniyor: ${mb(job.loaded)} / ${mb(job.total)} MB. Ekranı açık tut.${ready}` : `${name}${step} iniyor…`;
+  }
+  if (job) return 'Hazırlanıyor…';
+  if (duo.error) return 'Olmadı: ' + duo.error + (duo.usable ? ' İnmiş olan paket çalışmaya devam ediyor.' : '');
+  if (!duo.usable) return duo.packs.full.isInstalled() ? 'İnternetsiz çeviri için hafif paket gerekiyor.' : 'Henüz indirilmedi.';
+  const which = duo.mode === 'full' ? 'Tam paket' : 'Hafif paket';
+  const cores = duo.active.threads > 1 ? ` (${duo.active.threads} çekirdek)` : '';
+  return `✓ ${which} hazır. ${WHAT[duo.id]}${cores}`;
+}
+function packAction(duo) {
+  if (duo.job) return null;
+  if (duo.error) return { text: 'Kaldığı yerden devam et', run: duo.install };
+  if (!duo.usable) {
+    // Hafif paket hiç inmemişken tam paket engelliyse yalnızca hafif iner
+    const size = duo.guard.blocked() ? duo.packs.lite.sizeMB : packSizeMB(duo);
+    return { text: `İndir (≈${size} MB)`, run: duo.install };
+  }
+  if (duo.missingBackup) return { text: `Güvence paketini indir (≈${duo.packs.lite.sizeMB} MB)`, run: duo.install };
+  if (duo.canUpgrade) return { text: `Tam paketi indir (≈${duo.packs.full.sizeMB} MB)`, run: duo.install };
+  if (duo.mode === 'lite' && !FORCE_LITE && duo.packs.full.isInstalled()) return { text: 'Tam paketi yeniden dene', run: () => { duo.retryFull(); return duo.install(); }, offline: true };
+  return null;
+}
+function renderPack(duo) {
+  const card = $(`.pack-card[data-pack="${duo.id}"]`, aiSheet);
+  const { job } = duo;
   const bar = $('.ai-bar', card);
-  const fill = $('.ai-bar-fill', card);
-  const dl = $('.ai-download', card);
-  const rm = $('.ai-remove', card);
-  const { loaded, total } = pack.progress;
-  const pct = total ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-  const busy = pack.status === 'downloading' || pack.status === 'loading';
-  bar.hidden = !busy;
-  fill.style.width = (pack.status === 'loading' && !total ? 100 : pct) + '%';
-  bar.classList.toggle('indeterminate', pack.status === 'loading' && !total);
-  dl.hidden = pack.status === 'ready' || busy;
-  rm.hidden = pack.status !== 'ready' && !pack.crashed;
-  $('.pack-size', card).textContent = `≈${pack.sizeMB} MB`;
-  $('.pack-model', card).textContent = pack.title || '';
-  if (!dl.dataset.custom) dl.textContent = pack.crashed ? 'Tekrar dene' : pack.status === 'error' ? 'Kaldığı yerden devam et' : `İndir (≈${pack.sizeMB} MB)`;
-  st.className = 'ai-status ' + pack.status;
-  st.textContent = {
-    none: 'Henüz indirilmedi.',
-    downloading: total ? `İndiriliyor: ${mb(loaded)} / ${mb(total)} MB (%${pct}). Ekranı açık tut.` : 'İndirme başlıyor…',
-    loading: 'Hazırlanıyor…',
-    ready: READY_TEXT[pack.id](pack),
-    error: 'Olmadı: ' + pack.error,
-  }[pack.status];
+  bar.hidden = !job;
+  bar.classList.toggle('indeterminate', !!job && !job.total);
+  $('.ai-bar-fill', card).style.width = (job?.total ? Math.min(100, Math.round((job.loaded / job.total) * 100)) : 100) + '%';
+  const act = packAction(duo);
+  const btn = $('.ai-download', card);
+  btn.hidden = !act;
+  if (act) btn.textContent = act.text;
+  $('.ai-remove', card).hidden = !!job || !(duo.packs.full.isInstalled() || duo.packs.lite.isInstalled());
+  $('.pack-size', card).textContent = `≈${packSizeMB(duo)} MB`;
+  $('.pack-model', card).textContent = (duo.active || (FORCE_LITE ? duo.packs.lite : duo.packs.full)).title;
+  const st = $('.ai-status', card);
+  st.className = 'ai-status ' + (job ? 'busy' : duo.error ? 'error' : duo.usable ? 'ready' : 'none');
+  st.textContent = packStatusText(duo);
+  const note = $('.pack-note', card);
+  const text = duo.missingBackup && duo.usable && !job
+    ? 'Tam paket bu telefonda çökerse internetsiz çeviri kalmaz. Küçük güvence paketi bunu önler.'
+    : duo.note;
+  note.hidden = !text;
+  note.textContent = text;
 }
 function renderAi() {
   renderPack(ai); renderPack(asr);
   const btn = $('#btn-ai');
-  const states = [ai.status, asr.status];
-  btn.dataset.state = states.includes('error') ? 'error'
-    : states.some((x) => x === 'downloading' || x === 'loading') ? 'loading'
-    : ai.status === 'ready' ? 'ready' : (ai.isInstalled() ? 'loading' : 'none');
-  btn.title = ai.status === 'ready' ? 'İnternetsiz paketler: hazır' : 'İnternetsiz paketleri indir';
+  const duos = Object.values(PACKS);
+  btn.dataset.state = duos.some((d) => d.error) ? 'error' : duos.some((d) => d.job) ? 'loading' : ai.usable ? 'ready' : 'none';
+  btn.title = ai.usable ? 'İnternetsiz paketler: hazır' : 'İnternetsiz paketleri indir';
 }
 function renderProfile() {
-  const lite = IS_LITE();
-  $('.ai-profile-text', aiSheet).textContent = lite
-    ? (AUTO_LITE ? '📱 Bu cihazın belleği tam pakete yetmedi, o paket için hafif sürüme geçildi.' : '📱 Hafif paketler kullanılıyor: küçük ve hızlı, ama çeviri ve ses tanıma daha zayıf.')
-    : '💻 Tam paketler kullanılıyor: en iyi çeviri ve ses tanıma.';
-  $('.ai-profile-switch', aiSheet).textContent = lite ? 'Tam paketlere geç' : 'Hafif paketlere geç';
-  $('.ai-legal', aiSheet).textContent = (ai.legal || '')
-    + ' Whisper © OpenAI, MIT. Cümle seti: Tatoeba, CC BY 2.0 FR.';
+  $('.ai-profile-text', aiSheet).textContent = FORCE_LITE
+    ? 'Hafif paketleri seçtin: küçük ve hızlı, ama çeviri ve ses tanıma daha zayıf.'
+    : 'Önce küçük paket iner ve çeviri hemen başlar, sonra tam paket iner.';
+  $('.ai-profile-switch', aiSheet).textContent = FORCE_LITE ? 'Tam paketlere geç' : 'Yalnız hafif paketleri kullan';
+  $('.ai-legal', aiSheet).textContent = 'M2M100 © Meta (MIT). OPUS-MT © Helsinki-NLP (Apache-2.0). Whisper © OpenAI (MIT). Cümle seti: Tatoeba, CC BY 2.0 FR.';
 }
 $('.ai-profile-switch', aiSheet).addEventListener('click', () => {
-  const next = IS_LITE() ? 'full' : 'lite';
-  
-  setProfile(next);
+  setProfile(FORCE_LITE ? 'full' : 'lite');
   location.reload();
 });
 async function openAiSheet() {
   renderProfile();
   renderAi();
+  if (!aiSheet.open) aiSheet.showModal();
   const info = await storageInfo();
   const free = info.quota ? Math.max(0, info.quota - info.usage) : 0;
   $('.ai-storage', aiSheet).textContent = free
     ? `Bu cihazda uygulamaya ayrılan boş alan: ≈${(free / 1e9).toFixed(1)} GB${info.persisted ? ' · kalıcı saklama açık' : ''}`
     : '';
-  for (const pack of Object.values(PACKS)) {
-    const dl = $(`.pack-card[data-pack="${pack.id}"] .ai-download`, aiSheet);
-    delete dl.dataset.custom;
-    const part = pack.status === 'none' || pack.status === 'error' ? await pack.partialMB() : 0;
-    if (part > 0) { dl.textContent = `Kaldığı yerden devam et (${part} MB inmişti)`; dl.dataset.custom = '1'; }
-  }
-  renderAi();
-  if (!aiSheet.open) aiSheet.showModal();
 }
-for (const pack of Object.values(PACKS)) {
-  pack.on(renderAi);
-  let announced = false;
-  pack.on((p) => {
-    if (p.status === 'ready' && !announced && aiSheet.open) {
-      announced = true;
-      toast(p.id === 'ai' ? 'Çeviri yapay zekası hazır. Artık her cümle internetsiz çevriliyor.' : 'Ses paketi hazır. Mikrofon artık internetsiz çalışıyor.');
-    }
+for (const duo of Object.values(PACKS)) {
+  duo.on((d, event) => {
+    renderAi();
+    if (event?.fellBack) toast(d.usable ? `${d.note} Hafif paketle devam ediyorum.` : `${d.note} Hafif paketi indirmen gerekiyor.`);
   });
-  const card = $(`.pack-card[data-pack="${pack.id}"]`, aiSheet);
-  $('.ai-download', card).addEventListener('click', (e) => {
-    if (!navigator.onLine) { toast('İndirmek için bir kez internete bağlanman gerekiyor.'); return; }
-    delete e.currentTarget.dataset.custom;
-    pack.install();
+  const card = $(`.pack-card[data-pack="${duo.id}"]`, aiSheet);
+  $('.ai-download', card).addEventListener('click', async () => {
+    const act = packAction(duo);
+    if (!act) return;
+    if (!navigator.onLine && !act.offline) { toast('İndirmek için bir kez internete bağlanman gerekiyor.'); return; }
+    await act.run();
+    if (duo.usable && !duo.error) toast(duo.id === 'ai' ? 'Çeviri paketi hazır. Artık her cümle internetsiz çevriliyor.' : 'Ses paketi hazır. Mikrofon artık internetsiz çalışıyor.');
+    if (duo.id === 'ai') removeOldModels();
   });
   $('.ai-remove', card).addEventListener('click', async () => {
-    await pack.uninstall();
+    await duo.uninstall();
     toast('Paket bu cihazdan silindi.');
   });
 }
+buildDiagnostics($('.diag', aiSheet), { version: APP_VERSION, packs: PACKS, regions: () => ({ ar: regionOf('ar') }), toast });
 $('#btn-ai').addEventListener('click', openAiSheet);
 $('.sheet-close', aiSheet).addEventListener('click', () => aiSheet.close());
 
@@ -438,7 +476,7 @@ async function toggleMic(side) {
   }
   if (state.listeningSide) { if (recording) recording.cancel(); else stopListening(); }
 
-  const offlineReady = asr.status === 'ready' || asr.isInstalled();
+  const offlineReady = asr.usable;
   if (offlineReady && canRecord()) return recordOffline(side);
   if (canListen() && navigator.onLine) return listenOnline(side);
   if (canRecord()) {
@@ -449,46 +487,115 @@ async function toggleMic(side) {
   toast('Bu tarayıcı mikrofonu desteklemiyor. Yazarak kullanabilirsin.');
 }
 
+const MIC_ERRORS = {
+  NotAllowedError: 'Mikrofon izni verilmedi. Tarayıcı ayarlarından bu site için mikrofona izin ver, sonra tekrar dokun.',
+  NotFoundError: 'Mikrofon bulunamadı. Yazarak ya da hazır cümlelerle devam edebilirsin.',
+  NotReadableError: 'Mikrofonu başka bir uygulama kullanıyor. Onu kapatıp tekrar dene.',
+  NoAudioError: 'Mikrofondan ses gelmedi. Mikrofona bir kez daha dokun.',
+};
+
 async function recordOffline(side) {
   const pane = panes[side];
   const input = $('.composer-input', pane);
   const mic = $('.mic-btn', pane);
   const lang = state.langs[side];
   const isAr = lang === 'ar';
+  const idle = () => { input.placeholder = placeholderText(side); };
+  $('.stt-ask', pane)?._cancel();
+
+  const listenOnce = createSttFlow({
+    lang,
+    phrases: examplePhrases(lang, regionOf(lang)).map((p) => p.text),
+    isKnown: (t) => isKnownSentence(t, lang, state.langs[other(side)]),
+    ask: (q) => askHeard(side, q),
+    async record() {
+      try {
+        setMicState(side, true);
+        input.placeholder = isAr ? 'أستمع… تكلّم' : 'Dinliyorum… konuş';
+        recording = await startRecording({ onLevel: (v) => mic.style.setProperty('--level', v.toFixed(2)) });
+        const { audio, heardSpeech, error } = await recording.done;
+        if (error) throw Object.assign(new Error(error), { name: error });
+        const heard = heardSpeech && audio.length >= 16000 * 0.4;
+        if (!heard) toast(isAr ? 'لم أسمع شيئًا، حاول مرة أخرى.' : 'Ses duyulmadı, tekrar dene.');
+        return { audio, seconds: audio.length / 16000, heardSpeech: heard };
+      } catch (err) {
+        toast(MIC_ERRORS[err?.name] || 'Mikrofon açılamadı. Tekrar dene ya da yaz.');
+        return null;
+      } finally {
+        recording = null;
+        setMicState(side, false);
+        mic.style.removeProperty('--level');
+        idle();
+      }
+    },
+    async transcribe(audio) {
+      input.placeholder = isAr ? 'جارٍ تحويل الصوت إلى نص…' : 'Yazıya dökülüyor…';
+      mic.classList.add('busy');
+      try { return await transcribe(audio, lang); } finally { mic.classList.remove('busy'); idle(); }
+    },
+  });
+
   try {
-    setMicState(side, true);
-    input.placeholder = isAr ? 'أستمع… تكلّم' : 'Dinliyorum… konuş';
-    recording = await startRecording({
-      onLevel: (v) => mic.style.setProperty('--level', v.toFixed(2)),
-    });
+    const res = await listenOnce();
+    if (!res) return;
+    const weak = res.words?.filter((w) => w.p < STT_LIMITS.markWordBelow).map((w) => w.text);
+    handleUtterance(side, res.text, { weak });
   } catch (err) {
-    setMicState(side, false);
-    input.placeholder = placeholderText(side);
-    toast(err?.name === 'NotAllowedError' ? 'Mikrofon izni verilmedi. Tarayıcı ayarlarından izin ver.' : 'Mikrofon açılamadı.');
-    return;
+    if (!asr.usable) { toast('Ses paketi bu telefonun belleğine sığmadı. Hafif ses paketini indir.'); openAiSheet(); }
+    else toast('Ses yazıya dökülemedi: ' + (err?.message || 'hata'));
   }
-  const { audio, heardSpeech } = await recording.done;
-  recording = null;
-  setMicState(side, false);
-  mic.style.removeProperty('--level');
-  if (!heardSpeech || audio.length < 16000 * 0.4) {
-    input.placeholder = placeholderText(side);
-    toast(isAr ? 'لم أسمع شيئًا، حاول مرة أخرى.' : 'Ses duyulmadı, tekrar dene.');
-    return;
-  }
-  input.placeholder = isAr ? 'جارٍ تحويل الصوت إلى نص…' : 'Yazıya dökülüyor…';
-  mic.classList.add('busy');
-  try {
-    const text = (await transcribe(audio, lang)).trim();
-    input.placeholder = placeholderText(side);
-    if (text) handleUtterance(side, text);
-    else toast(isAr ? 'لم أفهم، حاول مرة أخرى.' : 'Anlaşılamadı, tekrar dene.');
-  } catch (err) {
-    input.placeholder = placeholderText(side);
-    toast('Ses yazıya dökülemedi: ' + (err?.message || 'hata'));
-  } finally {
-    mic.classList.remove('busy');
-  }
+}
+
+// "Bunu mu dedin?" kartı: ses tanıma emin değilse çevirmeden önce sorar
+function askHeard(side, { verdict, text, words, suggestions }) {
+  return new Promise((resolve) => {
+    const lang = state.langs[side];
+    const ar = lang === 'ar';
+    const feed = $('.feed', panes[side]);
+    clearHint(feed);
+    const card = el('div', 'bubble said stt-ask');
+    const done = (answer) => { card.remove(); resolve(answer); };
+    card._cancel = () => done(null);
+    const unclear = verdict === 'retry';
+    card.append(textLine('b-label', unclear ? (ar ? 'لم أسمع جيدًا. اقترب وتكلّم مرة أخرى.' : 'İyi duyamadım. Biraz yaklaşıp tekrar söyle.') : (ar ? 'هل قلت هذا؟' : 'Bunu mu dedin?'), lang));
+    const option = (t, cls) => {
+      const b = el('button', cls);
+      b.type = 'button';
+      b.append(t);
+      b.addEventListener('click', () => done(typeof t === 'string' ? t : t.textContent));
+      return b;
+    };
+    const again = el('button', 'primary-btn small', ar ? '🎙 أعد الكلام' : '🎙 Tekrar söyle');
+    again.type = 'button';
+    again.addEventListener('click', () => done('retry'));
+    const choices = el('div', 'stt-choices');
+    if (text) {
+      const weak = words?.filter((w) => w.p < STT_LIMITS.markWordBelow).map((w) => w.text);
+      choices.append(option(markWeak(textLine('stt-heard', text, lang), weak), 'stt-option heard-option'));
+    }
+    for (const s of suggestions) choices.append(option(textLine('stt-heard', s, lang), 'stt-option'));
+    const foot = el('div', 'b-foot');
+    if (text) {
+      const fix = el('button', 'edit-btn', ar ? '✏️ عدّل' : '✏️ Düzelt');
+      fix.type = 'button';
+      fix.addEventListener('click', () => {
+        const input = $('.composer-input', panes[side]);
+        input.value = text; autoGrow(input); input.focus();
+        done(null);
+      });
+      foot.append(fix);
+    }
+    const no = el('button', 'edit-btn', ar ? 'إلغاء' : 'Vazgeç');
+    no.type = 'button';
+    no.addEventListener('click', () => done(null));
+    foot.append(no);
+    if (unclear) card.append(again, choices, foot); else card.append(choices, again, foot);
+    addBubble(feed, card);
+    // Kart kısa ekrana sığmayabilir: soru ve duyulan cümle görünür kalsın
+    hideToast();
+    // offsetTop kullanılır: karşıdaki panel 180° dönük, ekran koordinatları ters çıkar
+    feed.scrollTop = card.offsetTop - (card.offsetParent === feed ? 0 : feed.offsetTop) - 6;
+  });
 }
 
 function listenOnline(side) {
@@ -510,6 +617,33 @@ function listenOnline(side) {
 // ---------- Örnek cümleler ----------
 const sheet = $('#phrase-sheet');
 let phraseCat = 'all';
+// Acil numaralar: kaynağı ve kontrol tarihi görünür, doğrulanmamış olan işaretlidir
+function buildEmergency(ar) {
+  const box = el('div', 'phrase-sos');
+  const data = EMERGENCY[regionOf('ar')];
+  const say = (tr, arText) => (ar ? arText : tr);
+  if (!data) {
+    box.append(el('p', 'sos-note warn', say('Bu ülkenin acil numaraları henüz yok. Çevrendekilere ya da otele sor.', 'أرقام الطوارئ لهذا البلد غير متوفرة بعد.')));
+    return box;
+  }
+  const checked = new Date(data.checkedAt + 'T12:00:00');
+  const date = checked.toLocaleDateString(ar ? 'ar-EG' : 'tr-TR', { day: 'numeric', month: 'long', year: 'numeric' });
+  if (Date.now() - checked > EMERGENCY_STALE_DAYS * 86400000) {
+    box.append(el('p', 'sos-note warn', say('Bu bilgi eski olabilir. Uygulamayı internet varken güncelle.', 'قد تكون هذه المعلومات قديمة.')));
+  }
+  for (const n of data.list) {
+    const row = el('div', 'sos-row');
+    const a = el('a', 'sos-num', `📞 ${ar ? n.ar : n.tr} ${n.num}`);
+    a.href = 'tel:' + n.num;
+    row.append(a, n.status === 'official'
+      ? el('span', 'sos-note', say('✓ Resmi kaynakta var', '✓ من مصدر رسمي'))
+      : el('span', 'sos-note warn', say(`⚠ Resmi kaynaktan doğrulanmadı. Ulaşamazsan ${n.instead}'yi ara.`, `⚠ غير مؤكد من مصدر رسمي. إن لم يُجب اتصل بـ ${n.instead}.`)));
+    box.append(row);
+  }
+  box.append(el('p', 'sos-note', say(`Kaynaktan son kontrol: ${date}. Numaralar aranarak denenmedi.`, `آخر مراجعة: ${date}`)));
+  return box;
+}
+
 function openPhrases(side) {
   const lang = state.langs[side];
   const ar = lang === 'ar';
@@ -532,15 +666,7 @@ function openPhrases(side) {
       const items = all.filter((p) => p.cat === c.id && (!q || fold(p.text).includes(q) || fold(p.tr).includes(q)));
       if (!items.length) continue;
       if (shown.length > 1) list.append(el('h3', 'phrase-group', `${c.icon} ${ar ? c.ar : c.tr}`));
-      if (c.id === 'acil' && EMERGENCY[regionOf('ar')]) {
-        const box = el('div', 'phrase-sos');
-        for (const [nameTr, nameAr, num] of EMERGENCY[regionOf('ar')]) {
-          const a = el('a', 'sos-num', `📞 ${ar ? nameAr : nameTr} ${num}`);
-          a.href = 'tel:' + num;
-          box.append(a);
-        }
-        list.append(box);
-      }
+      if (c.id === 'acil') list.append(buildEmergency(ar));
       const wrap = el('div', 'phrase-wrap');
       for (const p of items) {
         const b = el('button', 'phrase', p.text);
@@ -589,6 +715,8 @@ function toast(msg) {
   toastTimer = setTimeout(() => { t.hidden = true; }, 4200);
 }
 
+function hideToast() { $('#toast').hidden = true; }
+
 // ---------- Bağlantı ve offline durumu ----------
 // navigator.onLine sadece ağa bağlı olup olmadığını söyler; Wi-Fi'ye bağlı ama
 // internet yoksa yanılır. Bu yüzden küçük bir dosyayı gerçekten isteyerek kontrol ediyoruz.
@@ -618,8 +746,8 @@ function updateNet() { showNet(navigator.onLine); checkNet(); }
 window.addEventListener('online', updateNet);
 // İnternet geri gelince yarım kalan yapay zeka indirmesine kendiliğinden devam et
 window.addEventListener('online', async () => {
-  for (const pack of [ai, asr]) {
-    if (pack.status === 'error' && (await pack.partialMB()) > 0) { toast('İnternet geldi, indirme kaldığı yerden sürüyor.'); pack.install(); }
+  for (const duo of [ai, asr]) {
+    if (duo.error && (await duo.partialMB()) > 0) { toast('İnternet geldi, indirme kaldığı yerden sürüyor.'); await duo.install(); }
   }
 });
 window.addEventListener('offline', updateNet);
@@ -678,6 +806,15 @@ buildPane('b');
 applyFaceToFace();
 updateNet();
 renderAi();
-if (AUTO_LITE) setTimeout(() => toast('Bu cihazın belleği tam pakete yetmedi; o paket için hafif sürüme geçildi.'), 800);
 // Paketleri aynı anda değil sırayla aç: telefonda bellek tepe noktası düşük kalsın
-ai.warmUp().finally(() => asr.warmUp());
+(async () => {
+  for (const duo of [ai, asr]) {
+    const crash = await duo.recover();
+    if (crash) toast(duo.guard.blocked()
+      ? `Tam ${duo.id === 'ai' ? 'çeviri' : 'ses'} paketi bu telefonun belleğine sığmadı. ${duo.usable ? 'Hafif paketle devam ediyorum.' : 'AI düğmesinden hafif paketi indir.'}`
+      : 'Uygulama geçen sefer beklenmedik şekilde kapandı. Yine olursa hafif pakete geçeceğim.');
+  }
+  await ai.warmUp();
+  await asr.warmUp();
+  removeOldModels();
+})();

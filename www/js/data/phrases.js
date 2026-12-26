@@ -238,6 +238,20 @@ export const CATEGORIES = [
 ];
 
 // Ülkeye göre acil numaralar (cümle ekranının "Acil durum" bölümünde gösterilir)
+
+// Acil numaralar. status: 'official' resmi kaynakta doğrulandı, 'press' yalnızca basında bulundu.
+// Kaynaklar: NTRA (Mısır telekom kurumu) sunumu, ITU 2019; GOV.UK Egypt travel advice.
+// Güncellerken numarayı kaynağından kontrol edip checkedAt değerini değiştir.
 export const EMERGENCY = {
-  EG: [['Polis', 'الشرطة', '122'], ['Ambulans', 'الإسعاف', '123'], ['İtfaiye', 'المطافئ', '180'], ['Turizm polisi', 'شرطة السياحة', '126'], ['Trafik polisi', 'شرطة المرور', '128']],
+  EG: {
+    checkedAt: '2026-12-26',
+    list: [
+      { tr: 'Polis', ar: 'الشرطة', num: '122', status: 'official' },
+      { tr: 'Ambulans', ar: 'الإسعاف', num: '123', status: 'official' },
+      { tr: 'İtfaiye', ar: 'المطافئ', num: '180', status: 'official' },
+      { tr: 'Turizm polisi', ar: 'شرطة السياحة', num: '126', status: 'official' },
+      { tr: 'Trafik polisi', ar: 'شرطة المرور', num: '128', status: 'press', instead: '122' },
+    ],
+  },
 };
+export const EMERGENCY_STALE_DAYS = 180;

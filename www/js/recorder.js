@@ -14,7 +14,13 @@ export async function startRecording({ onLevel, onAutoStop, silenceMs = 1300, ma
   });
   const Ctx = window.AudioContext || window.webkitAudioContext;
   let ctx;
-  try { ctx = new Ctx({ sampleRate: TARGET_RATE }); } catch (_) { ctx = new Ctx(); }
+  try {
+    try { ctx = new Ctx({ sampleRate: TARGET_RATE }); } catch (_) { ctx = new Ctx(); }
+  } catch (err) {
+    stream.getTracks().forEach((t) => t.stop());
+    throw err;
+  }
+  if (ctx.state !== 'running') ctx.resume().catch(() => {});
   const source = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(4096, 1, 1);
   const chunks = [];
@@ -43,12 +49,17 @@ export async function startRecording({ onLevel, onAutoStop, silenceMs = 1300, ma
       finish();
     }
   };
+  // Telefon çaldı ya da mikrofon elden alındı: o ana kadarki kaydı koru
+  stream.getTracks().forEach((t) => { t.onended = () => finish(); });
+  // Hiç ses verisi gelmiyorsa (ör. iPhone ses motorunu başlatmadı) sonsuza dek bekleme
+  const watchdog = setTimeout(() => { if (!chunks.length) finish('NoAudioError'); }, 3000);
   source.connect(proc);
   proc.connect(ctx.destination);
 
-  async function finish() {
+  async function finish(error) {
     if (stopped) return done;
     stopped = true;
+    clearTimeout(watchdog);
     try { proc.disconnect(); source.disconnect(); } catch (_) { /* yok say */ }
     stream.getTracks().forEach((t) => t.stop());
     const rate = ctx.sampleRate;
@@ -59,12 +70,12 @@ export async function startRecording({ onLevel, onAutoStop, silenceMs = 1300, ma
     let o = 0;
     for (const c of chunks) { all.set(c, o); o += c.length; }
     const audio16 = rate === TARGET_RATE ? all : resample(all, rate, TARGET_RATE);
-    resolveStop({ audio: trimSilence(audio16, TARGET_RATE), heardSpeech });
+    resolveStop({ audio: trimSilence(audio16, TARGET_RATE), heardSpeech, error });
     return done;
   }
 
   return {
-    stop: finish,
+    stop: () => finish(),
     cancel: () => { finish(); },
     done,
   };

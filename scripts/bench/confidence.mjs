@@ -5,7 +5,7 @@ import { pipeline, env } from '@huggingface/transformers';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createCollector, confidenceProcessors, wordScores, meanProbability } from '../../www/js/engine/stt-confidence.js';
-import { normalize } from '../../www/js/engine/translator.js';
+import { normalize } from '../../www/js/engine/matching.js';
 
 env.cacheDir = '/tmp/hf';
 const [lang, dir, N, snr] = process.argv.slice(2);

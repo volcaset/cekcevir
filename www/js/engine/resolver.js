@@ -1,10 +1,7 @@
 // Çeviri öncelik sırası: kullanıcı düzeltmesi > tam eşleşme > yakın eşleşme > yapay zeka.
-// v0.9 iskeleti: henüz translator.js'e bağlı değil. Bağlama adımları plan belgesinde.
-//
-// Bugünkü zincirde her kaynak önce tam, sonra yakın eşleşmesini dener; bu yüzden önceki
-// kaynağın yakın eşleşmesi sonrakinin tam eşleşmesini gölgeleyebilir. Burada bütün
-// kaynakların tam eşleşmesi, herhangi bir yakın eşleşmeden önce gelir.
-import { normalize, closeEnough, allowedTypos } from './translator.js';
+// Bütün kaynakların tam eşleşmesi, herhangi bir yakın eşleşmeden önce gelir. Yoksa hazır
+// cümledeki "gidiyorsun", cümle setindeki "gidiyordun"un önüne geçerdi.
+import { normalize, closeEnough, allowedTypos } from './matching.js';
 
 const TR_SPECIAL = /[çğıöşüâîû]/;
 const strictTr = (t) => t.toLocaleLowerCase('tr').replace(/[?!.,;:'"()…’\-]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -41,8 +38,12 @@ export function indexSource({ id, entries }, lang) {
 
 const pickRegion = (list, region) => list.find((e) => e.region && e.region === region) || list.find((e) => !e.region) || null;
 
+const isQuestion = (t) => /[?؟]\s*$/.test(t);
+
 function lookup(index, key, input, lang, region) {
-  const hits = (index.byKey.get(key) || []).map((e) => ({ e, how: spelling(input, e.source, lang) })).filter((h) => h.how);
+  // Aynı sözler hem soru hem cümle olabilir ("Bagajı aç" / "Bagajı açayım mı?"): soru işareti uyan önce
+  const list = [...(index.byKey.get(key) || [])].sort((a, b) => (isQuestion(b.source) === isQuestion(input)) - (isQuestion(a.source) === isQuestion(input)));
+  const hits = list.map((e) => ({ e, how: spelling(input, e.source, lang) })).filter((h) => h.how);
   for (const how of ['exact', 'folded']) {
     const e = pickRegion(hits.filter((h) => h.how === how).map((h) => h.e), region);
     if (e) return { e, how };
@@ -63,11 +64,12 @@ function nearest(index, key, lang, region) {
   return null;
 }
 
-// sources öncelik sırasındadır: [kullanıcı, hazır cümle, cümle seti]
+// sources öncelik sırasındadır: [kullanıcı, hazır cümle, cümle seti]; ham ya da indexSource() çıktısı
 // ai: async (text) => string | null
 export function createResolver({ sources, ai, lang }) {
-  const indexes = sources.map((s) => indexSource(s, lang));
-  const instant = (text, { region } = {}) => {
+  const indexes = sources.map((s) => (s.byKey ? s : indexSource(s, lang)));
+  // strict: yalnızca birebir aynı yazım
+  const instant = (text, { region, strict = false } = {}) => {
     const key = normalize(text, lang);
     if (!key) return null;
     let folded = null;
@@ -76,6 +78,7 @@ export function createResolver({ sources, ai, lang }) {
       if (hit?.how === 'exact') return { text: hit.e.text, engine: ix.id, match: 'exact', source: hit.e.source };
       if (hit && !folded) folded = { text: hit.e.text, engine: ix.id, match: 'folded', source: hit.e.source };
     }
+    if (strict) return null;
     if (folded) return folded;
     for (const ix of indexes) {
       const e = nearest(ix, key, lang, region);

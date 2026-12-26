@@ -4,6 +4,9 @@
 // eksik parçalar iner. Dosya tamamlanınca Transformers.js'in okuduğu
 // önbelleğe (Cache Storage) tek parça olarak konur.
 
+import { PACK_HASHES } from '../data/pack-hashes.js';
+import { verifyPart } from './memory-guard.js';
+
 const CHUNK = 16 * 1024 * 1024;
 const DB_NAME = 'cekcevir-downloads';
 const STORE = 'chunks';
@@ -32,6 +35,41 @@ const reqP = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result
 async function existingChunks(db, file) { // file: 'model/id/dosya'
   const keys = await tx(db, 'readonly', (s) => reqP(s.getAllKeys(IDBKeyRange.bound(file + '#', file + '#￿'))));
   return new Set(keys);
+}
+
+// Bilinen özet varsa parçayı doğrular. Bozuksa parça diske hiç yazılmaz.
+const expectedHash = (modelId, file, i) => PACK_HASHES[modelId]?.files[file]?.parts[i];
+async function getPart(modelId, file, i, load) {
+  const want = expectedHash(modelId, file, i);
+  for (let attempt = 0; ; attempt++) {
+    const blob = await load();
+    if (!want || await verifyPart(blob, want)) return blob;
+    if (attempt === 1) throw new Error('İnen parça bozuk çıktı (doğrulama tutmadı). Tekrar dene.');
+  }
+}
+
+// Kurulu dosyaları parça parça doğrular; bozuk dosyayı önbellekten siler ki yeniden insin.
+// Döner: { checked, bad: [dosya], unknown }
+export async function verifyInstalled({ modelId, files, cacheName, onProgress }) {
+  const cache = await caches.open(cacheName);
+  const res = { checked: 0, bad: [], unknown: 0 };
+  for (const f of files) {
+    const info = PACK_HASHES[modelId]?.files[f];
+    const hit = await cache.match(`https://huggingface.co/${modelId}/resolve/main/${f}`);
+    if (!info) { res.unknown++; continue; }
+    let ok = !!hit;
+    if (hit) {
+      const blob = await hit.blob();
+      ok = blob.size === info.size;
+      for (let i = 0; ok && i < info.parts.length; i++) {
+        ok = await verifyPart(blob.slice(i * CHUNK, (i + 1) * CHUNK), info.parts[i]);
+        onProgress?.();
+      }
+    }
+    if (ok) res.checked++;
+    else { res.bad.push(f); await cache.delete(`https://huggingface.co/${modelId}/resolve/main/${f}`); }
+  }
+  return res;
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -95,6 +133,11 @@ async function getManifest(base) {
 
 export async function listSizes(modelId, files, base) {
   const sizes = {};
+  const known = PACK_HASHES[modelId]?.files;
+  if (known && files.every((f) => known[f])) {
+    for (const f of files) sizes[f] = known[f].size;
+    return sizes;
+  }
   if (base) {
     const m = await getManifest(base);
     for (const f of files) sizes[f] = m.files[f]?.size;
@@ -116,7 +159,10 @@ export async function downloadModel({ modelId, files, cacheName, onProgress, sig
   const total = files.reduce((a, f) => a + (sizes[f] || 0), 0);
   const cache = await caches.open(cacheName);
   const db = await openDb();
+  // Önbellek anahtarı hep "main": Transformers.js dosyayı bu adresle arar.
+  // İndirme adresi sabit commit'e gider ki depo değişse de aynı dosya insin.
   const urlOf = (f) => `https://huggingface.co/${modelId}/resolve/main/${f}`;
+  const sourceOf = (f) => `https://huggingface.co/${modelId}/resolve/${PACK_HASHES[modelId]?.revision || 'main'}/${f}`;
 
   // Daha önce tamamlananları ve diskteki parçaları say
   let loaded = 0;
@@ -139,9 +185,13 @@ export async function downloadModel({ modelId, files, cacheName, onProgress, sig
     const url = urlOf(f);
 
     if (!size || size <= CHUNK || (manifest && !manifest.files[f]?.parts)) {
-      const res = await fetchWithRetry(base ? base + f : url, { signal });
-      const blob = await res.blob();
-      await cache.put(url, new Response(blob, { headers: { 'Content-Type': res.headers.get('Content-Type') || 'application/octet-stream', 'Content-Length': String(blob.size) } }));
+      let type;
+      const blob = await getPart(modelId, f, 0, async () => {
+        const res = await fetchWithRetry(base ? base + f : sourceOf(f), { signal });
+        type = res.headers.get('Content-Type');
+        return res.blob();
+      });
+      await cache.put(url, new Response(blob, { headers: { 'Content-Type': type || 'application/octet-stream', 'Content-Length': String(blob.size) } }));
       loaded += size || blob.size;
       onProgress?.({ loaded, total });
       continue;
@@ -149,8 +199,17 @@ export async function downloadModel({ modelId, files, cacheName, onProgress, sig
 
     const n = Math.ceil(size / CHUNK);
     const have = await existingChunks(db, keyOf(f));
+    // Önceki oturumdan kalan parçalar: bozuk olanı sil, yalnız o parça yeniden insin
+    for (const k of [...have]) {
+      const i = Number(k.split('#')[1]);
+      const want = expectedHash(modelId, f, i);
+      if (!want || await verifyPart(await tx(db, 'readonly', (s) => reqP(s.get(k))), want)) continue;
+      await tx(db, 'readwrite', (s) => s.delete(k));
+      have.delete(k);
+      loaded -= Math.min(CHUNK, size - i * CHUNK);
+    }
     const chunkKey = (i) => `${keyOf(f)}#${String(i).padStart(4, '0')}`;
-    let target = base ? null : await probeRange(url, signal);
+    let target = base ? null : await probeRange(sourceOf(f), signal);
 
     if (base) {
       // Kendi sunucumuz: dosya zaten 16 MB'lık parçalara bölünmüş
@@ -158,9 +217,11 @@ export async function downloadModel({ modelId, files, cacheName, onProgress, sig
         const key = chunkKey(i);
         if (have.has(key)) continue;
         if (signal?.aborted) throw new Error('aborted');
-        const res = await fetchWithRetry(`${base}${f}.${String(i).padStart(3, '0')}`, { signal });
-        const blob = await res.blob();
-        if (blob.size !== Math.min(CHUNK, size - i * CHUNK)) throw new Error('Parça eksik indi');
+        const blob = await getPart(modelId, f, i, async () => {
+          const b = await (await fetchWithRetry(`${base}${f}.${String(i).padStart(3, '0')}`, { signal })).blob();
+          if (b.size !== Math.min(CHUNK, size - i * CHUNK)) throw new Error('Parça eksik indi');
+          return b;
+        });
         await tx(db, 'readwrite', (s) => s.put(blob, key));
         loaded += blob.size;
         onProgress?.({ loaded, total });
@@ -173,18 +234,22 @@ export async function downloadModel({ modelId, files, cacheName, onProgress, sig
         if (signal?.aborted) throw new Error('aborted');
         const start = i * CHUNK;
         const end = Math.min(size, start + CHUNK) - 1;
-        let res;
-        try {
-          res = await fetchWithRetry(target, { headers: { Range: `bytes=${start}-${end}` }, signal });
-        } catch (err) {
-          // İmzalı adresin süresi dolmuş olabilir: yeniden çöz ve bir kez dene
-          target = await probeRange(url, signal);
-          if (!target) throw err;
-          res = await fetchWithRetry(target, { headers: { Range: `bytes=${start}-${end}` }, signal });
-        }
-        if (res.status !== 206) throw new Error('Sunucu parça parça indirmeyi desteklemedi');
-        const blob = await res.blob();
-        if (blob.size !== end - start + 1) throw new Error('Parça eksik indi');
+        const blob = await getPart(modelId, f, i, async () => {
+          let res;
+          try {
+            res = await fetchWithRetry(target, { headers: { Range: `bytes=${start}-${end}` }, signal });
+          } catch (err) {
+            // İmzalı adresin süresi dolmuş olabilir: yeniden çöz ve bir kez dene
+            const fresh = await probeRange(sourceOf(f), signal);
+            if (!fresh) throw err;
+            target = fresh;
+            res = await fetchWithRetry(target, { headers: { Range: `bytes=${start}-${end}` }, signal });
+          }
+          if (res.status !== 206) throw new Error('Sunucu parça parça indirmeyi desteklemedi');
+          const b = await res.blob();
+          if (b.size !== end - start + 1) throw new Error('Parça eksik indi');
+          return b;
+        });
         await tx(db, 'readwrite', (s) => s.put(blob, key));
         loaded += blob.size;
         onProgress?.({ loaded, total });
@@ -196,7 +261,7 @@ export async function downloadModel({ modelId, files, cacheName, onProgress, sig
       for (const k of have) loaded -= Math.min(CHUNK, size - Number(k.split('#')[1]) * CHUNK);
       await tx(db, 'readwrite', (s) => s.delete(IDBKeyRange.bound(keyOf(f) + '#', keyOf(f) + '#\uffff')));
       onProgress?.({ loaded, total });
-      const res = await fetchWithRetry(url, { signal });
+      const res = await fetchWithRetry(sourceOf(f), { signal });
       const reader = res.body.getReader();
       let pending = [];
       let pendingLen = 0;
@@ -206,6 +271,8 @@ export async function downloadModel({ modelId, files, cacheName, onProgress, sig
           const blob = new Blob(pending);
           const piece = blob.slice(0, Math.min(CHUNK, blob.size));
           const rest = blob.slice(piece.size);
+          const want = expectedHash(modelId, f, idx);
+          if (want && !(await verifyPart(piece, want))) throw new Error('İnen parça bozuk çıktı (doğrulama tutmadı). Tekrar dene.');
           await tx(db, 'readwrite', (s) => s.put(piece, chunkKey(idx)));
           idx++;
           pending = rest.size ? [rest] : [];

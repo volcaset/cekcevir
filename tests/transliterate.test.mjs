@@ -87,7 +87,7 @@ test('Soru ve emir ayrımı: "Arabadan in" / "Arabadan inmem gerekiyor mu?"', as
 });
 
 test('Yazım farklılıkları aynı cümleyi bulur, ek farkı bulmaz', async () => {
-  const { normalize, closeEnough } = await import('../www/js/engine/translator.js');
+  const { normalize, closeEnough } = await import('../www/js/engine/matching.js');
   assert.equal(normalize('Merhabaaa!', 'tr'), normalize('merhaba', 'tr'));
   assert.equal(normalize('Teşekkür ederim', 'tr'), normalize('tesekkur ederim', 'tr'));
   assert.equal(normalize('مدرسة', 'ar'), normalize('مدرسه', 'ar'));
@@ -100,7 +100,7 @@ test('Zıt anlamlı ya da rakamı farklı cümle, yazım hatası sanılmaz', asy
   for (const s of ['Klima çalışıyor', 'Arapça biliyorum', 'Kredi kartı geçmiyor mu?', 'Bunu almıyorum']) {
     assert.equal(await translate(s, 'tr', 'ar'), null, s);
   }
-  const { normalize, closeEnough } = await import('../www/js/engine/translator.js');
+  const { normalize, closeEnough } = await import('../www/js/engine/matching.js');
   assert.ok(!closeEnough(normalize('1500 lira ödedim', 'tr'), normalize('1600 lira ödedim', 'tr'), 'tr'));
   assert.ok(closeEnough(normalize('havalimanina nasil gidebilrim', 'tr'), normalize('Havalimanına nasıl gidebilirim', 'tr'), 'tr'));
 });

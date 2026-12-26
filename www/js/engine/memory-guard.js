@@ -1,9 +1,8 @@
 // Bellek koruması ve cihaz teşhisi.
-// v0.9 iskeleti: henüz app.js'e bağlı değil. Bağlama adımları plan belgesinde.
+// pack.js yükleme ve çalıştırmayı bu günlükle izler, duo.js geçişe bununla karar verir.
 //
 // Tarayıcı "bellek bitti" hatasını çoğu zaman vermez, sekmeyi kapatır. Bu yüzden her
 // riskli adımdan önce günlüğe işaret konur; açılışta işaret duruyorsa o adım çökmüştür.
-// pack.js bugün yalnızca model yüklerken işaret koyuyor. Burada çeviri/ses çalışırken de konur.
 
 const DAY = 86400000;
 
@@ -23,89 +22,123 @@ export async function readDevice(nav = globalThis.navigator, win = globalThis) {
   };
 }
 
-// Hangi paket, hangi sırayla? Önce can yeleği (hafif), sonra tam paket.
+// Hangi paket, hangi sırayla?
 // packs: { lite: { sizeMB, installed }, full: { sizeMB, installed } }
-export function planInstall({ device, packs, blockedFull = false }) {
-  const steps = [];
+// liteFirst: önce can yeleği (hafif) iner, sonra tam paket. Kapalıysa hafif yalnızca tam paket olmuyorsa iner.
+export function planInstall({ device, packs, blockedFull = false, liteFirst = true }) {
   const reasons = [];
   // İndirici parçaları birleştirirken dosya kısa süre iki kez yer kaplıyor
-  const need = (p) => Math.ceil(p.sizeMB * 2.1);
-  const fits = (p) => device.freeMB === null || device.freeMB >= need(p);
+  const need = (p) => (p.installed ? 0 : Math.ceil(p.sizeMB * 2.1));
+  const fits = (mb) => device.freeMB === null || device.freeMB >= mb;
 
-  if (!packs.lite.installed) {
-    if (fits(packs.lite)) steps.push('lite');
-    else reasons.push('storage-lite');
-  }
-  if (packs.full.installed) return { steps, reasons };
-  if (blockedFull) reasons.push('crashed-before');
-  else if (device.ramGB !== null && device.ramGB <= 2) reasons.push('low-ram');
-  else if (device.freeMB !== null && device.freeMB < need(packs.full) + (steps.length ? packs.lite.sizeMB : 0)) reasons.push('storage-full');
-  else steps.push('full');
-  return { steps, reasons };
+  let full = !packs.full.installed;
+  if (full && blockedFull) { full = false; reasons.push('crashed-before'); }
+  else if (full && device.ramGB !== null && device.ramGB <= 2) { full = false; reasons.push('low-ram'); }
+  else if (full && !fits(need(packs.full) + (liteFirst && !packs.lite.installed ? packs.lite.sizeMB : 0))) { full = false; reasons.push('storage-full'); }
+
+  const fullUsable = full || (packs.full.installed && !blockedFull);
+  let lite = !packs.lite.installed && (liteFirst || !fullUsable);
+  if (lite && !fits(need(packs.lite))) { lite = false; reasons.push('storage-lite'); }
+  return { steps: [...(lite ? ['lite'] : []), ...(full ? ['full'] : [])], reasons };
 }
 
 // store: { get(key), set(key, value), del(key) }
-export function createGuard({ store, key, appVersion, now = () => Date.now(), maxRunCrashes = 2, retryAfterDays = 30 }) {
+// engine: model + motor sürümü. Değişirse eski çökmeler sayılmaz, tam paket yeniden denenir.
+// locks: navigator.locks. İkinci sekme, birincinin süren işini çökme sanmasın diye kullanılır.
+export function createGuard({ store, key, engine, locks = null, now = () => Date.now(), maxRunCrashes = 2, retryAfterDays = 30 }) {
   const JOURNAL = `cc:guard:${key}:open`;
   const HISTORY = `cc:guard:${key}:history`;
   const read = (k, fallback) => { try { return JSON.parse(store.get(k)) ?? fallback; } catch (_) { return fallback; } };
-  let active = null;
+  const tab = `cc-guard-${key}-${now()}-${Math.random().toString(36).slice(2)}`;
+  const open = []; // süren işler; aynı anda birden çok olabilir
+  let paused = false;
+  let locked = false;
+  const write = () => {
+    if (open.length && !paused) store.set(JOURNAL, JSON.stringify({ ...open[0], tab }));
+    else if (read(JOURNAL, null)?.tab === tab) store.del(JOURNAL);
+  };
+  const holdLock = () => {
+    if (locked || !locks) return;
+    locked = true;
+    locks.request(tab, () => new Promise(() => {})).catch(() => {}); // sekme kapanınca kendiliğinden bırakılır
+  };
 
   const guard = {
-    // Açılışta bir kez çağrılır: önceki oturum yarım kaldıysa çökme olarak kaydeder
-    recover() {
-      const open = read(JOURNAL, null);
-      if (!open) return null;
+    // Açılışta bir kez: önceki oturum işin ortasında kesildiyse çökme olarak kaydeder
+    async recover() {
+      const last = read(JOURNAL, null);
+      if (!last || last.tab === tab) return null;
+      if (locks && last.tab) {
+        try { if ((await locks.query()).held.some((l) => l.name === last.tab)) return null; } catch (_) { /* desteklenmiyor */ }
+      }
       store.del(JOURNAL);
-      const list = read(HISTORY, []);
-      list.push({ ...open, crashedAt: now() });
-      store.set(HISTORY, JSON.stringify(list.slice(-10)));
-      return open;
+      guard.record(last.stage, 'crash');
+      return last;
     },
-    // Tam paket bu cihazda kapalı mı? Yüklerken 1, çalışırken 2 çökme yeter.
-    // Yeni uygulama sürümünde ya da 30 gün sonra bir kez daha denenir.
+    record(stage, reason) {
+      store.set(HISTORY, JSON.stringify([...read(HISTORY, []), { stage, reason, engine, at: now() }].slice(-10)));
+    },
+    // Tam paket bu cihazda kapalı mı? Açılırken 1, çalışırken 2 çökme yeter.
     blocked() {
-      const recent = read(HISTORY, []).filter((c) => c.version === appVersion && now() - c.crashedAt < retryAfterDays * DAY);
+      const recent = read(HISTORY, []).filter((c) => c.engine === engine && now() - c.at < retryAfterDays * DAY);
       return recent.some((c) => c.stage === 'load') || recent.filter((c) => c.stage === 'run').length >= maxRunCrashes;
     },
     history: () => read(HISTORY, []),
-    reset() { store.del(HISTORY); store.del(JOURNAL); },
+    reset() { store.del(HISTORY); },
     async watch(stage, fn) {
-      active = { stage, version: appVersion, startedAt: now() };
-      store.set(JOURNAL, JSON.stringify(active));
-      try { return await fn(); } finally { active = null; store.del(JOURNAL); }
+      const job = { stage, at: now() };
+      holdLock();
+      open.push(job); write();
+      try { return await fn(); } finally { open.splice(open.indexOf(job), 1); write(); }
     },
-    // Kullanıcı sayfayı kapattı ya da arka plana attı: bu bir çökme değil
-    pause() { if (active) store.del(JOURNAL); },
-    resume() { if (active) store.set(JOURNAL, JSON.stringify(active)); },
+    // Kullanıcı uygulamayı kapattı ya da arka plana attı: bu bir çökme değil
+    pause() { paused = true; write(); },
+    resume() { paused = false; write(); },
   };
   return guard;
 }
 
-export const isMemoryError = (err) => /memory|allocat|out of bounds|RangeError|belleği/i.test(String(err?.message || err));
+// WebAssembly bellek hatası bazen yalnızca bir sayı ya da "Aborted()" olarak gelir
+export const isMemoryError = (err) => /memory|allocat|out of bounds|RangeError|belleğ|aborted\(|^\d+$/i.test(String(err?.message || err));
 
-// Tam motoru dener. Bellek hatası, zaman aşımı ya da engel varsa hafif motora geçer.
-// full/lite: { ready(): boolean, run(input): Promise, release?(): void }
-export function withFallback({ full, lite, guard, timeoutMs = 45000, onFallback }) {
-  let demoted = guard.blocked();
-  const demote = (reason) => { demoted = true; full.release?.(); onFallback?.(reason); };
+// Tam motoru dener. Bellek hatası, zaman aşımı ya da engel varsa aynı işi hafif motorla yapar.
+// full/lite: { ready(): boolean, load(): Promise, run(input): Promise, release(): void }
+export function createFallback({ full, lite, guard, timeoutMs = 45000, onFallback }) {
+  let demoted = false;
+  const usable = () => !demoted && !guard.blocked() && full.ready();
+  const demote = (reason, stage) => { demoted = true; guard.record(stage, reason); full.release(); onFallback?.(reason); };
   return {
-    get mode() { return !demoted && full.ready() ? 'full' : lite.ready() ? 'lite' : 'none'; },
+    get mode() { return usable() ? 'full' : lite.ready() ? 'lite' : 'none'; },
+    reset() { demoted = false; },
+    // Kullanılacak motoru önceden belleğe açar
+    async warm() {
+      if (usable()) {
+        try { await full.load(); return; } catch (err) {
+          if (!isMemoryError(err)) throw err;
+          demote('memory', 'load');
+          if (!lite.ready()) throw err;
+        }
+      }
+      if (lite.ready()) await lite.load();
+    },
     async run(input) {
-      if (!demoted && full.ready()) {
+      if (usable()) {
         let timer;
         try {
-          return await guard.watch('run', () => Promise.race([
-            full.run(input),
-            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeoutMs); }),
-          ]));
+          await full.load();
+          const job = full.run(input);
+          // Hafif motor yoksa bekle: yavaş sonuç, sonuçsuzluktan iyidir
+          if (!lite.ready()) return await job;
+          return await Promise.race([job, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeoutMs); })]);
         } catch (err) {
-          const reason = err?.message === 'timeout' ? 'timeout' : isMemoryError(err) ? 'memory' : null;
-          if (!reason) throw err;
-          demote(reason);
+          if (err?.message === 'timeout') demote('timeout', 'run');
+          else if (isMemoryError(err)) demote('memory', 'load');
+          else throw err;
+          if (!lite.ready()) throw err;
         } finally { clearTimeout(timer); }
       }
       if (!lite.ready()) throw new Error('no-engine');
+      await lite.load();
       return lite.run(input);
     },
   };

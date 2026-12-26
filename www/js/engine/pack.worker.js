@@ -13,6 +13,8 @@ function isOldSafari() {
   return v ? parseInt(v[1], 10) < 26 : false;
 }
 
+import { createCollector, confidenceProcessors, meanProbability, wordScores } from './stt-confidence.js';
+
 let lib = null;
 async function getLib() {
   if (lib) return lib;
@@ -22,7 +24,6 @@ async function getLib() {
   } catch (err) {
     throw new Error('Yapay zeka kütüphanesi yüklenemedi (' + (err?.message || err) + ')');
   }
-  self.postMessage({ type: 'stage', stage: 'kütüphane yüklendi' });
   const { env } = mod;
   env.allowLocalModels = false;
   env.useBrowserCache = true;
@@ -64,15 +65,11 @@ function loadModel(modelId, cfg) {
     task = cfg.task;
     lowMemory = !!cfg.lowMemory;
     const p = getLib().then(({ pipeline }) => {
-      self.postMessage({ type: 'stage', stage: 'model açılıyor: ' + modelId.split('/').pop() });
       return pipeline(cfg.task, modelId, {
         dtype: cfg.dtype || 'q8',
         device: 'wasm',
         // Telefonda bellek tepe noktasını düşür
         ...(lowMemory ? { session_options: { enableCpuMemArena: false, enableMemPattern: false } } : {}),
-        progress_callback: (ev) => self.postMessage({ type: 'progress', data: {
-          status: ev.status, file: ev.file, loaded: ev.loaded, total: ev.total,
-        } }),
       });
     }).catch((err) => { pipes.delete(modelId); throw err; });
     pipes.set(modelId, p);
@@ -106,10 +103,15 @@ self.onmessage = async ({ data }) => {
         self.postMessage({ id, type: 'result', text });
       } else if (data.cfg.task === 'automatic-speech-recognition') {
         const m = await loadModel(data.cfg.models[0], data.cfg);
-        const opts = { language: data.language, task: 'transcribe', no_repeat_ngram_size: 4 };
+        const collector = createCollector();
+        const opts = { language: data.language, task: 'transcribe', no_repeat_ngram_size: 4, logits_processor: confidenceProcessors(lib, collector) };
         if (data.audio.length > 16000 * 30) Object.assign(opts, { chunk_length_s: 30, stride_length_s: 5 });
         const out = await m(data.audio, opts);
-        self.postMessage({ id, type: 'result', text: cleanTranscript(out?.text || '') });
+        const text = cleanTranscript(out?.text || '');
+        // Sözcük puanları yalnızca metin temizlikte değişmediyse sözcüklerle örtüşür
+        const words = wordScores(collector.steps, (ids) => m.tokenizer.decode(ids, { skip_special_tokens: true }));
+        const same = words.map((w) => w.text).join(' ') === text;
+        self.postMessage({ id, type: 'result', text, mean: meanProbability(collector.steps), words: same ? words : null });
       }
     }
   } catch (err) {

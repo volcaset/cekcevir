@@ -1,10 +1,9 @@
 // Ses tanıma güven puanı ve tekrar deneme akışı.
-// v0.9 iskeleti: henüz pack.worker.js'e ve app.js'e bağlı değil. Bağlama adımları plan belgesinde.
 //
 // Transformers.js 4.3.2 güven puanı döndürmüyor (generate içinde "TODO: scores"). Ama
 // generate() özel logits_processor kabul ediyor. Collector orada her parçanın olasılığını
 // okur, sonucu değiştirmez.
-import { normalize, editDistance } from './translator.js';
+import { normalize, editDistance } from './matching.js';
 
 export function createCollector() {
   const steps = [];
@@ -83,23 +82,23 @@ export function suggest(text, phrases, lang, { limit = 2, minSimilarity = 0.6 } 
     .map((x) => x.p);
 }
 
-// record: () => { audio, seconds, heardSpeech }, transcribe: (audio) => { text, mean, words }
-// ask: ({ text, words, suggestions }) => seçilen metin | 'retry' | null
-export function createSttFlow({ record, transcribe, ask, phrases, lang, limits = DEFAULTS, maxRetries = 1 }) {
+// Bir konuşmayı yazıya döker, gerekirse kullanıcıya sorar.
+// record: () => { audio, seconds, heardSpeech } | null, transcribe: (audio) => { text, mean, words }
+// isKnown: (text) => birebir hazır cümle mi, ask: ({ verdict, text, words, suggestions }) => metin | 'retry' | null
+// Tekrar, kullanıcının dokunuşuyla başlar: iPhone mikrofonu dokunuş olmadan açmayabiliyor.
+export function createSttFlow({ record, transcribe, ask, isKnown, phrases, lang, limits = DEFAULTS }) {
   return async function listenOnce() {
-    for (let attempt = 0; ; attempt++) {
-      const rec = await record({ attempt });
-      if (!rec) return null; // kullanıcı vazgeçti
-      const canRetry = attempt < maxRetries;
-      if (!rec.heardSpeech) { if (canRetry) continue; return null; }
+    for (;;) {
+      const rec = await record();
+      if (!rec?.heardSpeech) return null;
       const r = await transcribe(rec.audio);
-      const verdict = judge({ ...r, seconds: rec.seconds }, limits);
-      if (verdict === 'accept') return r.text;
-      if (verdict === 'retry' && canRetry) continue;
-      if (!r.text.trim()) return null;
-      const answer = await ask({ text: r.text, words: r.words, suggestions: suggest(r.text, phrases, lang) });
-      if (answer !== 'retry') return answer;
-      if (!canRetry) return null; // sonsuz döngü yok: yazarak devam
+      let verdict = judge({ ...r, seconds: rec.seconds }, limits);
+      // Hazır bir cümleyle birebir aynıysa büyük olasılıkla doğru duyulmuştur
+      if (verdict === 'ask' && await isKnown(r.text)) verdict = 'accept';
+      if (verdict === 'accept') return { text: r.text, words: r.words };
+      const answer = await ask({ verdict, text: r.text, words: r.words, suggestions: r.text ? suggest(r.text, phrases, lang) : [] });
+      if (answer === 'retry') continue;
+      return answer ? { text: answer, words: null } : null;
     }
   };
 }

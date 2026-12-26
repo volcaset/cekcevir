@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planInstall, createGuard, withFallback, verifyPart, benchmark, readDevice } from '../www/js/engine/memory-guard.js';
+import { planInstall, createGuard, createFallback, verifyPart, benchmark, readDevice } from '../www/js/engine/memory-guard.js';
 import { createResolver, spelling } from '../www/js/engine/resolver.js';
 import { createCollector, wordScores, meanProbability, judge, suggest, createSttFlow } from '../www/js/engine/stt-confidence.js';
 
@@ -12,6 +12,12 @@ test('Önce hafif paket, sonra tam paket; iPhone belleği bilinmese de denenir',
   assert.deepEqual(planInstall({ device: { ramGB: 2, freeMB: 9000 }, packs }), { steps: ['lite'], reasons: ['low-ram'] });
   assert.deepEqual(planInstall({ device: { ramGB: 8, freeMB: 900 }, packs }), { steps: ['lite'], reasons: ['storage-full'] });
   assert.deepEqual(planInstall({ device: { ramGB: 8, freeMB: 9000 }, packs, blockedFull: true }).steps, ['lite']);
+  // v0.8'den gelen: tam paket var, güvence yok
+  const old = { lite: packs.lite, full: { sizeMB: 640, installed: true } };
+  assert.deepEqual(planInstall({ device: { ramGB: 8, freeMB: 900 }, packs: old }).steps, ['lite']);
+  // Ses: hafif yalnızca tam paket olmuyorsa
+  assert.deepEqual(planInstall({ device: { ramGB: 8, freeMB: 9000 }, packs, liteFirst: false }).steps, ['full']);
+  assert.deepEqual(planInstall({ device: { ramGB: 8, freeMB: 9000 }, packs: old, liteFirst: false, blockedFull: true }).steps, ['lite']);
 });
 
 test('Desteklenmeyen bilgi null kalır', async () => {
@@ -19,34 +25,51 @@ test('Desteklenmeyen bilgi null kalır', async () => {
   assert.equal(d.ramGB, null); assert.equal(d.freeMB, null); assert.equal(d.persisted, null);
 });
 
-test('Çökme sayımı: yüklerken 1, çalışırken 2; yeni sürümde yeniden denenir', () => {
+test('Çökme sayımı: açılırken 1, çalışırken 2; motor değişince yeniden denenir', async () => {
   const store = memStore();
-  const boot = (appVersion = '0.9.0') => { const g = createGuard({ store, key: 'ai', appVersion }); g.recover(); return g; };
-  boot().watch('run', () => new Promise(() => {})); // sekme öldü
-  assert.equal(boot().blocked(), false);
-  boot().watch('run', () => new Promise(() => {}));
-  assert.equal(boot().blocked(), true);
-  assert.equal(boot('0.9.1').blocked(), false);
-  const g = boot('0.9.1');
-  g.watch('load', () => new Promise(() => {}));
-  g.pause(); // kullanıcı kapattı
-  assert.equal(boot('0.9.1').blocked(), false);
-  boot('0.9.1').watch('load', () => new Promise(() => {}));
-  assert.equal(boot('0.9.1').blocked(), true);
+  const boot = async (engine = 'm1') => { const g = createGuard({ store, key: 'ai', engine }); await g.recover(); return g; };
+  const die = () => new Promise(() => {});
+  (await boot()).watch('run', die); // sekme öldü
+  assert.equal((await boot()).blocked(), false);
+  (await boot()).watch('run', die);
+  assert.equal((await boot()).blocked(), true);
+  assert.equal((await boot('m2')).blocked(), false);
+  const g = await boot('m2');
+  g.watch('load', die);
+  g.pause(); // kullanıcı uygulamayı kapattı
+  assert.equal((await boot('m2')).blocked(), false);
+  (await boot('m2')).watch('load', die);
+  assert.equal((await boot('m2')).blocked(), true);
+});
+
+test('Üst üste iki iş varken biri bitince iz silinmez; açık öbür sekme çökme sayılmaz', async () => {
+  const store = memStore();
+  const held = [];
+  const locks = { request: (name) => { held.push({ name }); return new Promise(() => {}); }, query: async () => ({ held }) };
+  const a = createGuard({ store, key: 'ai', engine: 'm', locks });
+  a.watch('run', () => new Promise(() => {}));
+  await a.watch('run', async () => {});
+  const b = createGuard({ store, key: 'ai', engine: 'm', locks });
+  assert.equal(await b.recover(), null);
+  held.length = 0; // ilk sekme öldü
+  assert.equal((await b.recover()).stage, 'run');
 });
 
 test('Bellek hatasında ve zaman aşımında hafif motora geçer, başka hatayı gizlemez', async () => {
-  const lite = { ready: () => true, run: async () => 'hafif' };
-  const make = (run, timeoutMs = 1000) => {
+  const engine = (run, ready = true) => ({ ready: () => ready, load: async () => {}, release() {}, run });
+  const make = (run, { timeoutMs = 1000, liteReady = true } = {}) => {
     const reasons = [];
-    const guard = createGuard({ store: memStore(), key: 'ai', appVersion: '1' });
-    return { reasons, e: withFallback({ full: { ready: () => true, run }, lite, guard, timeoutMs, onFallback: (r) => reasons.push(r) }) };
+    const guard = createGuard({ store: memStore(), key: 'ai', engine: 'm' });
+    return { reasons, guard, e: createFallback({ full: engine(run), lite: engine(async () => 'hafif', liteReady), guard, timeoutMs, onFallback: (r) => reasons.push(r) }) };
   };
   const a = make(async () => { throw new Error('memory access out of bounds'); });
-  assert.equal(await a.e.run('x'), 'hafif'); assert.deepEqual(a.reasons, ['memory']); assert.equal(a.e.mode, 'lite');
-  const b = make(() => new Promise(() => {}), 20);
-  assert.equal(await b.e.run('x'), 'hafif'); assert.deepEqual(b.reasons, ['timeout']);
+  assert.equal(await a.e.run('x'), 'hafif'); assert.deepEqual(a.reasons, ['memory']); assert.equal(a.e.mode, 'lite'); assert.ok(a.guard.blocked());
+  const b = make(() => new Promise(() => {}), { timeoutMs: 20 });
+  assert.equal(await b.e.run('x'), 'hafif'); assert.deepEqual(b.reasons, ['timeout']); assert.equal(b.guard.blocked(), false);
   await assert.rejects(make(async () => { throw new Error('bilinmeyen dil'); }).e.run('x'), /bilinmeyen dil/);
+  // Hafif paket yoksa yavaş sonuç beklenir
+  const slow = make(() => new Promise((r) => { setTimeout(() => r('tam'), 60); }), { timeoutMs: 10, liteReady: false });
+  assert.equal(await slow.e.run('x'), 'tam');
 });
 
 test('Parça doğrulama ve hız ölçümü', async () => {
@@ -103,16 +126,41 @@ test('Güven puanı: olasılık, sözcük birleştirme, karar', () => {
   assert.equal(judge({ text: 'bir iki üç dört beş altı yedi sekiz', mean: 0.9, seconds: 1 }), 'ask');
 });
 
-test('Öneriler ve tekrar akışı sonlu', async () => {
+test('Öneriler, soru kartı ve tekrar akışı', async () => {
   const phrases = ['Hesap lütfen', 'Hesabı alabilir miyim?', 'Klima çalışmıyor'];
   assert.deepEqual(suggest('hesap lutfe', phrases, 'tr'), ['Hesap lütfen']);
-  let records = 0; let asks = 0;
-  const flow = createSttFlow({
-    lang: 'tr', phrases,
-    record: async () => { records++; return { audio: null, seconds: 1, heardSpeech: true }; },
-    transcribe: async () => ({ text: 'hesap lutfe', mean: 0.2, words: [] }),
-    ask: async ({ suggestions }) => { asks++; return suggestions[0]; },
-  });
-  assert.equal(await flow(), 'Hesap lütfen');
-  assert.equal(records, 2); assert.equal(asks, 1);
+  const make = (heard, answers, known = false) => {
+    const asked = [];
+    let i = 0;
+    const flow = createSttFlow({
+      lang: 'tr', phrases, isKnown: async () => known,
+      record: async () => ({ audio: null, seconds: 1, heardSpeech: true }),
+      transcribe: async () => heard[i++],
+      ask: async (q) => { asked.push(q); return answers.shift(); },
+    });
+    return { flow, asked };
+  };
+  const a = make([{ text: 'hesap lutfe', mean: 0.3 }, { text: 'hesap lütfe', mean: 0.6 }], ['retry', 'Hesap lütfen']);
+  assert.equal((await a.flow()).text, 'Hesap lütfen');
+  assert.deepEqual(a.asked.map((q) => q.verdict), ['retry', 'ask']);
+  const b = make([{ text: 'Hesap lütfen', mean: 0.6 }], [], true);
+  assert.equal((await b.flow()).text, 'Hesap lütfen'); assert.equal(b.asked.length, 0);
+  // Çok düşük puanda hazır cümleye benzemesi yetmez: uydurma olabilir
+  const c = make([{ text: 'Hesap lütfen', mean: 0.2 }], [null], true);
+  assert.equal(await c.flow(), null); assert.equal(c.asked.length, 1);
+});
+
+test('Acil numaralar: her birinin durumu ve kontrol tarihi var', async () => {
+  const { EMERGENCY } = await import('../www/js/data/phrases.js');
+  for (const c of Object.values(EMERGENCY)) {
+    assert.match(c.checkedAt, /^\d{4}-\d\d-\d\d$/);
+    for (const n of c.list) { assert.match(n.num, /^\d{3,}$/); assert.ok(n.status === 'official' || n.instead); }
+  }
+});
+
+test('Paket özetleri dosya boyutuyla tutarlı', async () => {
+  const { PACK_HASHES } = await import('../www/js/data/pack-hashes.js');
+  for (const [id, m] of Object.entries(PACK_HASHES)) for (const [f, i] of Object.entries(m.files)) {
+    assert.equal(i.parts.length, Math.ceil(i.size / (16 * 1024 * 1024)), id + '/' + f);
+  }
 });
