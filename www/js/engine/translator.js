@@ -50,9 +50,26 @@ export function editDistance(a, b, max) {
   }
   return prev[b.length];
 }
+// Olumsuzluk eki anlamı tersine çevirir: "seviyorum" / "sevmiyorum" asla eşleşmesin.
+const NEGATIVE = /m[iu]yor|m[ae](?:z|m|y|d[iu]|m[iu]s|sin|l[iu]|den|dan|k)|[ae]m(?=[ae]|[iu]yor)/;
+const isNegative = (w) => NEGATIVE.test(w);
+
+// Cümle setinde geçen bütün sözcükler (tatoeba.js doldurur). Bilinen bir sözcük
+// yazım hatası sayılmaz: "geldim" yazan "gelsem" demek istememiştir.
+const knownWords = { tr: new Set(), ar: new Set() };
+export function addKnownWords(lang, keys) {
+  if (!knownWords[lang]) knownWords[lang] = new Set();
+  for (const k of keys) for (const w of k.split(' ')) knownWords[lang].add(w);
+}
+
+for (const lang of ['tr', 'ar']) {
+  addKnownWords(lang, PHRASES.flatMap((p) => Object.keys(p).filter((k) => k === lang || k.startsWith(lang + '_')).map((k) => normalize(p[k], lang))));
+}
+
 // Sözcük sayısı aynı olmalı; farklı sözcüklerde ilk harf ve son 2 harf aynı kalmalı.
 // Türkçede ekler sözcük sonunda: "geldim" / "geldin" anlam değiştirir, eşleşmesin.
-export function closeEnough(a, b) {
+// a: kullanıcının yazdığı, b: hazır cümle. Rakam içeren sözcükler birebir aynı olmalı (fiyat, saat).
+export function closeEnough(a, b, lang) {
   const max = allowedTypos(a);
   if (!max || Math.abs(a.length - b.length) > max) return false;
   const wa = a.split(' ');
@@ -63,6 +80,9 @@ export function closeEnough(a, b) {
     const x = wa[i]; const y = wb[i];
     if (x === y) continue;
     if (x.length < 4 || y.length < 4 || x[0] !== y[0] || x.slice(-2) !== y.slice(-2)) return false;
+    if (/\d/.test(x + y)) return false;
+    if (lang && knownWords[lang]?.has(x)) return false;
+    if (lang !== 'ar' && isNegative(x) !== isNegative(y)) return false;
     total += editDistance(x, y, max - total);
     if (total > max) return false;
   }
@@ -93,7 +113,7 @@ const phrasebook = {
     // Birebir yoksa küçük yazım hatasına izin ver ("havalimanina nasil gidebilrim")
     if (!hit && allowedTypos(key)) {
       for (const p of PHRASES) {
-        const k = keysOf(p).find((kk) => closeEnough(key, normalize(p[kk], from)));
+        const k = keysOf(p).find((kk) => closeEnough(key, normalize(p[kk], from), from));
         if (k) { hit = p; srcKey = k; break; }
       }
     }
@@ -133,8 +153,9 @@ async function runChain(text, from, to, opts, skip) {
 // opts.regions: { ar: 'EG' } gibi; lehçeye göre çeviri seçmek için
 export async function translate(text, from, to, opts = {}) {
   let src = (text || '').trim();
-  if (from === 'tr' && turkishFixer) {
-    try { src = fixTurkish(src, await turkishFixer()); } catch (_) { /* düzeltici yoksa olduğu gibi */ }
+  if (turkishFixer) {
+    // Arapçada da bekle: cümle seti yüklenince bilinen sözcükler (closeEnough) hazır olur
+    try { const f = await turkishFixer(); if (from === 'tr') src = fixTurkish(src, f); } catch (_) { /* düzeltici yoksa olduğu gibi */ }
   }
   const fixedNote = src !== text.trim() ? { source: src } : {};
   // Önce bütün metin: kullanıcı düzeltmesi, sözlük, cümle seti, yapay zeka

@@ -94,3 +94,13 @@ test('Yazım farklılıkları aynı cümleyi bulur, ek farkı bulmaz', async () 
   assert.ok(closeEnough(normalize('havalimanina nasil gidebilrim', 'tr'), normalize('Havalimanına nasıl gidebilirim', 'tr')));
   assert.ok(!closeEnough(normalize('dün akşam eve geldin', 'tr'), normalize('dün akşam eve geldim', 'tr')));
 });
+
+test('Zıt anlamlı ya da rakamı farklı cümle, yazım hatası sanılmaz', async () => {
+  const { translate } = await import('../www/js/engine/translator.js');
+  for (const s of ['Klima çalışıyor', 'Arapça biliyorum', 'Kredi kartı geçmiyor mu?', 'Bunu almıyorum']) {
+    assert.equal(await translate(s, 'tr', 'ar'), null, s);
+  }
+  const { normalize, closeEnough } = await import('../www/js/engine/translator.js');
+  assert.ok(!closeEnough(normalize('1500 lira ödedim', 'tr'), normalize('1600 lira ödedim', 'tr'), 'tr'));
+  assert.ok(closeEnough(normalize('havalimanina nasil gidebilrim', 'tr'), normalize('Havalimanına nasıl gidebilirim', 'tr'), 'tr'));
+});

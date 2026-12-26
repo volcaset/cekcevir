@@ -1,6 +1,6 @@
 // ÇekÇevir service worker: uygulamanın internetsiz açılmasını sağlar.
 // Sürümü her yayında artır ki telefonlar yeni dosyaları alsın.
-const VERSION = 'cekcevir-v0.8.0';
+const VERSION = 'cekcevir-v0.8.1';
 // Dosya adları sürüm içerdiği için bu önbellek uygulama güncellemelerinde silinmez
 const RUNTIME = 'cekcevir-runtime-tfjs-4.3.2-ort-1.31.0-dev.20260914';
 const RUNTIME_HOSTS = ['https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/'];
@@ -13,6 +13,7 @@ const APP_SHELL = [
   './js/speech.js',
   './js/engine/translator.js',
   './js/engine/transliterate.js',
+  './js/engine/tatoeba.js',
   './js/engine/corrections.js',
   './js/engine/ai.js',
   './js/engine/lite-models.js',
@@ -23,6 +24,7 @@ const APP_SHELL = [
   './js/engine/downloader.js',
   './data/tatoeba-tr-ar.json',
   './js/data/languages.js',
+  './js/data/ar-lexicon.js',
   './js/data/phrases.js',
   './js/data/regions.js',
   './icons/icon.svg',

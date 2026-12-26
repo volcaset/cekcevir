@@ -1,7 +1,7 @@
 // Tatoeba cümle seti motoru: insanların çevirdiği ~26 bin Türkçe–Arapça cümle.
 // Cümle birebir eşleşirse yapay zekadan önce bu kullanılır (daha doğal sonuç).
 // Veri: Tatoeba (https://tatoeba.org), CC BY 2.0 FR.
-import { normalize, setTurkishFixerProvider, allowedTypos, closeEnough } from './translator.js';
+import { normalize, setTurkishFixerProvider, allowedTypos, closeEnough, addKnownWords } from './translator.js';
 import { buildTurkishFixer } from './prep.js';
 import { PHRASES } from '../data/phrases.js';
 
@@ -34,6 +34,8 @@ function load() {
           for (const k of m.keys()) { if (k.length < 10) continue; (g.get(k.length) || g.set(k.length, []).get(k.length)).push(k); }
           return g;
         };
+        addKnownWords('tr', trAr.keys());
+        addKnownWords('ar', arTr.keys());
         maps = { tr: trAr, ar: arTr, trSentences: d.pairs.map((p) => p[0]), lens: { tr: byLen(trAr), ar: byLen(arTr) } };
         return maps;
       })
@@ -56,7 +58,7 @@ export const tatoebaEngine = {
       const max = allowedTypos(key);
       outer: for (let L = key.length - max; L <= key.length + max; L++) {
         for (const k of m.lens[from].get(L) || []) {
-          if (closeEnough(key, k)) { hit = m[from].get(k); break outer; }
+          if (closeEnough(key, k, from)) { hit = m[from].get(k); break outer; }
         }
       }
     }
