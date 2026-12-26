@@ -1,0 +1,22 @@
+name: Paket özetleri (sha256)
+# Hugging Face'teki model dosyalarının sabit commit numarasını ve parça özetlerini günlüğe yazar.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['scripts/models/hash-parts.mjs', '.github/workflows/pack-hashes.yml']
+permissions:
+  contents: read
+jobs:
+  ozet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: |
+          S="config.json generation_config.json tokenizer.json tokenizer_config.json onnx/encoder_model_quantized.onnx onnx/decoder_model_merged_quantized.onnx"
+          node scripts/models/hash-parts.mjs hf Xenova/m2m100_418M $S
+          node scripts/models/hash-parts.mjs hf onnx-community/whisper-small preprocessor_config.json $S
+          node scripts/models/hash-parts.mjs hf onnx-community/whisper-base preprocessor_config.json $S
