@@ -1,0 +1,29 @@
+name: Güven puanı ölçümü (ses)
+# Ses tanımanın güven puanı gerçek hatalarla örtüşüyor mu? Temiz ve kalabalık ortam benzetimi.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['scripts/bench/confidence.mjs', '.github/workflows/bench-confidence.yml']
+permissions:
+  contents: read
+jobs:
+  olc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [ar, tr]
+        snr: [clean, '10', '3']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          l=${{ matrix.lang == 'ar' && 'ar_eg' || 'tr_tr' }}; mkdir -p /tmp/fl && cd /tmp/fl
+          curl -fsSL -o test.tsv https://huggingface.co/datasets/google/fleurs/resolve/main/data/$l/test.tsv
+          curl -fsSL https://huggingface.co/datasets/google/fleurs/resolve/main/data/$l/audio/test.tar.gz | tar xz
+      - run: npm i --no-save --no-package-lock @huggingface/transformers@4.3.2
+      - run: node scripts/bench/confidence.mjs ${{ matrix.lang }} /tmp/fl 60 ${{ matrix.snr }} 2>&1 | grep -v -i warn

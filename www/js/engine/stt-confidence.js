@@ -1,0 +1,101 @@
+// Ses tanıma güven puanı ve tekrar deneme akışı.
+// v0.9 iskeleti: henüz pack.worker.js'e ve app.js'e bağlı değil. Bağlama adımları plan belgesinde.
+//
+// Transformers.js 4.3.2 güven puanı döndürmüyor (generate içinde "TODO: scores"). Ama
+// generate() özel logits_processor kabul ediyor. Collector orada her parçanın olasılığını
+// okur, sonucu değiştirmez.
+import { normalize, editDistance } from './translator.js';
+
+export function createCollector() {
+  const steps = [];
+  return {
+    steps,
+    // logits: son adımın ham puanları (Float32Array)
+    push(logits) {
+      let id = 0;
+      for (let i = 1; i < logits.length; i++) if (logits[i] > logits[id]) id = i;
+      let sum = 0;
+      for (let i = 0; i < logits.length; i++) sum += Math.exp(logits[i] - logits[id]);
+      steps.push({ id, logprob: -Math.log(sum) });
+    },
+  };
+}
+
+// lib: Transformers.js modülü. Her çağrıda yeni liste üret: Whisper listeye kendi kurallarını ekliyor.
+export function confidenceProcessors(lib, collector) {
+  class Confidence extends lib.LogitsProcessor {
+    _call(_ids, logits) { collector.push(logits.data); return logits; }
+  }
+  const list = new lib.LogitsProcessorList();
+  list.push(new Confidence());
+  return list;
+}
+
+// Parçaları sözcüklere toplar. Sözcüğün puanı en zayıf parçasıdır.
+// decode: (ids) => string (özel işaretler atlanmış)
+export function wordScores(steps, decode) {
+  const words = [];
+  let ids = [];
+  let low = 0;
+  const flush = () => {
+    const text = decode(ids).trim();
+    if (text) words.push({ text, p: Math.exp(low) });
+  };
+  for (const s of steps) {
+    const piece = decode([s.id]);
+    if (!piece) continue; // <|endoftext|> gibi özel işaret
+    if (/^\s/.test(piece) && ids.length) { flush(); ids = []; low = 0; }
+    ids.push(s.id);
+    low = Math.min(low, s.logprob);
+  }
+  if (ids.length) flush();
+  return words;
+}
+
+export function meanProbability(steps) {
+  return steps.length ? Math.exp(steps.reduce((a, s) => a + s.logprob, 0) / steps.length) : 0;
+}
+
+export const DEFAULTS = { retryBelow: 0.4, askBelow: 0.7, maxWordsPerSec: 6 };
+
+// 'accept' hemen çevir | 'ask' önce kullanıcıya göster | 'retry' tekrar söylet
+export function judge({ text, mean, seconds }, limits = DEFAULTS) {
+  const count = text.trim() ? text.trim().split(/\s+/).length : 0;
+  if (!count || mean < limits.retryBelow) return 'retry';
+  if (seconds > 0 && count / seconds > limits.maxWordsPerSec) return 'ask'; // konuşmaya sığmayacak kadar söz: uydurma olabilir
+  return mean < limits.askBelow ? 'ask' : 'accept';
+}
+
+// "Bunu mu demek istedin?" için hazır cümlelerden en yakınları
+export function suggest(text, phrases, lang, { limit = 2, minSimilarity = 0.6 } = {}) {
+  const key = normalize(text, lang);
+  const seen = new Set([key]);
+  return phrases
+    .map((p) => { const k = normalize(p, lang); return { p, k, sim: 1 - editDistance(key, k, 99) / Math.max(key.length, k.length, 1) }; })
+    .filter((x) => x.sim >= minSimilarity && x.sim < 1)
+    .sort((a, b) => b.sim - a.sim)
+    .filter((x) => !seen.has(x.k) && seen.add(x.k))
+    .slice(0, limit)
+    .map((x) => x.p);
+}
+
+// record: () => { audio, seconds, heardSpeech }, transcribe: (audio) => { text, mean, words }
+// ask: ({ text, words, suggestions }) => seçilen metin | 'retry' | null
+export function createSttFlow({ record, transcribe, ask, phrases, lang, limits = DEFAULTS, maxRetries = 1 }) {
+  return async function listenOnce() {
+    for (let attempt = 0; ; attempt++) {
+      const rec = await record({ attempt });
+      if (!rec) return null; // kullanıcı vazgeçti
+      const canRetry = attempt < maxRetries;
+      if (!rec.heardSpeech) { if (canRetry) continue; return null; }
+      const r = await transcribe(rec.audio);
+      const verdict = judge({ ...r, seconds: rec.seconds }, limits);
+      if (verdict === 'accept') return r.text;
+      if (verdict === 'retry' && canRetry) continue;
+      if (!r.text.trim()) return null;
+      const answer = await ask({ text: r.text, words: r.words, suggestions: suggest(r.text, phrases, lang) });
+      if (answer !== 'retry') return answer;
+      if (!canRetry) return null; // sonsuz döngü yok: yazarak devam
+    }
+  };
+}
