@@ -56,7 +56,11 @@ export function meanProbability(steps) {
   return steps.length ? Math.exp(steps.reduce((a, s) => a + s.logprob, 0) / steps.length) : 0;
 }
 
-export const DEFAULTS = { retryBelow: 0.4, askBelow: 0.7, maxWordsPerSec: 6 };
+// Eşikler ölçümden (Whisper small q8, FLEURS, dil başına 60 kayıt; temiz / kalabalık 10 dB / 3 dB):
+//   ortalama < 0.5: temizde 0, 3 dB'de kayıtların %40'ı; bunlarda kelime hatası %84-90
+//   sözcük < 0.4: işaretlenenin %65-87'si gerçekten yanlış
+// Kayıtlar uzun okuma cümleleri. Kısa, gerçek konuşmada yeniden ölçülmeli.
+export const DEFAULTS = { retryBelow: 0.5, askBelow: 0.7, markWordBelow: 0.4, maxWordsPerSec: 6 };
 
 // 'accept' hemen çevir | 'ask' önce kullanıcıya göster | 'retry' tekrar söylet
 export function judge({ text, mean, seconds }, limits = DEFAULTS) {
