@@ -24,7 +24,7 @@ Tarayıcıdan açılır, "Ana ekrana ekle" ile telefona uygulama gibi kurulur.
    - Çeviri: NLLB-200 yerine Meta M2M100 418M (MIT lisansı, ticari kullanıma uygun). FLEURS chrF: tr→ar 42.9 (NLLB 41.8, telefon OPUS 32.8), ar→tr 44.8 (NLLB 43.0, OPUS 42.4); NLLB'den ~1,8 kat hızlı, 640 MB.
    - Telefonda büyük paket belleğe sığmayıp sayfa çökerse o paket kendiliğinden hafif sürüme geçer.
 9. **v0.9 – Sahada dayanıklılık:** Önce hafif paket iner, tam paket belleğe sığmazsa uygulama ona geçer. Paket parçaları sha256 ile doğrulanır. Emin olunmayan ses tanımada "Bunu mu dedin?" diye sorulur. Çeviri sırası: kullanıcının düzeltmesi, birebir cümle, yakın cümle, yapay zekâ. Acil numaralarda kaynak durumu yazar. Telefon kontrol ekranı eklendi.
-9. **Supabase ve geliştirmeler:** geçmiş, yeni diller, App Store / Google Play (Capacitor).
+10. **Supabase ve geliştirmeler:** geçmiş, yeni diller, App Store / Google Play (Capacitor).
 
 ## Klasör yapısı
 ```
